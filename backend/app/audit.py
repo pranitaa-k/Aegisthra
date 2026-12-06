@@ -66,9 +66,11 @@ def compute_audit_entry_hash(
     reason_detail: str,
     layer: str,
     policy_version: str,
+    provenance: list[str] | None = None,
+    ai_assessment: dict[str, Any] | None = None,
 ) -> str:
     """Compute canonical SHA-256 hash over an audit event and its predecessor hash."""
-    payload = {
+    payload: dict[str, Any] = {
         "seq": seq,
         "prev_hash": prev_hash,
         "event_id": event_id,
@@ -86,6 +88,10 @@ def compute_audit_entry_hash(
         "layer": layer,
         "policy_version": policy_version,
     }
+    if provenance:
+        payload["provenance"] = provenance
+    if ai_assessment is not None:
+        payload["ai_assessment"] = ai_assessment
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -110,6 +116,8 @@ def _append_hash_chained_event(
     reason_detail: str,
     layer: str,
     policy_version: str,
+    provenance: list[str] | None = None,
+    ai_assessment: dict[str, Any] | None = None,
 ) -> AuditEvent:
     _acquire_pg_advisory_lock_if_postgres(db)
     latest = db.execute(select(AuditEvent).order_by(desc(AuditEvent.seq)).limit(1)).scalar_one_or_none()
@@ -122,6 +130,7 @@ def _append_hash_chained_event(
     event_id = str(uuid4())
     tool_str = tool_name or "unknown"
     detail_str = reason_detail[:300]
+    prov_list = list(provenance or [])
 
     row = AuditEvent(
         event_id=event_id,
@@ -139,6 +148,8 @@ def _append_hash_chained_event(
         reason_detail=detail_str,
         layer=layer,
         policy_version=policy_version,
+        provenance=prov_list,
+        ai_assessment=ai_assessment,
         prev_hash=prev_hash,
         entry_hash="",
     )
@@ -162,6 +173,8 @@ def _append_hash_chained_event(
         reason_detail=detail_str,
         layer=layer,
         policy_version=policy_version,
+        provenance=prov_list,
+        ai_assessment=ai_assessment,
     )
     db.flush()
     return row
@@ -177,6 +190,8 @@ def commit_allow_with_audit_chain(
     tool_name: str,
     raw_args: dict[str, Any],
     policy_version: str,
+    provenance: list[str] | None = None,
+    ai_assessment: dict[str, Any] | None = None,
 ) -> AuditEvent:
     """
     Append an ALLOW audit record to the hash chain and commit tool side effects
@@ -193,9 +208,11 @@ def commit_allow_with_audit_chain(
             raw_args=raw_args,
             decision="ALLOW",
             reason_code="AUTHORIZED",
-            reason_detail="Identity, Ed25519 token, DB binding, replay check, and policy passed.",
+            reason_detail="Identity, Ed25519 token, DB binding, replay, policy, and provenance passed.",
             layer="GATEWAY",
             policy_version=policy_version,
+            provenance=provenance,
+            ai_assessment=ai_assessment,
         )
         db.commit()
         db.refresh(row)
@@ -215,6 +232,8 @@ def record_deny_audit_isolated(
     reason_detail: str,
     layer: str,
     policy_version: str,
+    provenance: list[str] | None = None,
+    ai_assessment: dict[str, Any] | None = None,
 ) -> int:
     """
     Persist a DENY audit record in an independent session/transaction so rollback
@@ -236,6 +255,8 @@ def record_deny_audit_isolated(
                 reason_detail=reason_detail,
                 layer=layer,
                 policy_version=policy_version,
+                provenance=provenance,
+                ai_assessment=ai_assessment,
             )
             audit_db.commit()
             audit_db.refresh(row)
@@ -307,6 +328,8 @@ def verify_audit_integrity(db: Session, key_registry: KeyRegistry) -> dict[str, 
             reason_detail=ev.reason_detail,
             layer=ev.layer,
             policy_version=ev.policy_version,
+            provenance=ev.provenance or [],
+            ai_assessment=ev.ai_assessment,
         )
         if ev.entry_hash != recomputed:
             errors.append(f"Entry hash mismatch at seq {ev.seq}: canonical payload altered.")

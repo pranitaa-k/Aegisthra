@@ -259,7 +259,7 @@ def delegate_capability_token(
     remaining_parent_calls = max(1, parent_row.max_calls - parent_row.uses_count)
     child_max_calls = min(req.max_calls, remaining_parent_calls)
     child_depth = parent_row.delegation_depth + 1
-    child_max_depth = min(req.max_delegation_depth, parent_row.max_delegation_depth)
+    child_max_depth = min(max(req.max_delegation_depth, child_depth), parent_row.max_delegation_depth)
     child_intent = req.task_intent or parent_row.task_intent
 
     child_jti = str(uuid4())
@@ -304,6 +304,7 @@ def delegate_capability_token(
         uses_count=0,
         delegation_depth=child_depth,
         max_delegation_depth=child_max_depth,
+        accumulated_provenance=list(parent_row.accumulated_provenance or []),
         issued_at_epoch=now,
         nbf_epoch=now,
         expires_at_epoch=child_exp,

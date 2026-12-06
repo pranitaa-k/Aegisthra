@@ -48,7 +48,7 @@ flowchart LR
 | **Automated CI** | GitHub Actions running Alembic upgrade checks, Pytest security suite, and TypeScript/Vite production build | **Implemented** |
 | **Delegation & Policy Versioning** | Child token delegation (`child_scope ⊆ parent_scope`, depth limits, ancestor revocation) and declarative policy management | **Implemented** |
 | **Tamper-Evident Audit & Postgres** | Canonical SHA-256 hash chaining, Ed25519-signed checkpoints, `/api/audit/verify`, and PostgreSQL Docker Compose + CI | **Implemented** |
-| **Provenance Taint & AI Guard** | Structured untrusted-data provenance tracking and advisory LLM intent-drift detection (never overrides deterministic denials) | Planned |
+| **Provenance Taint & AI Guard** | Structured untrusted-data provenance tracking (`AGENT_DERIVED_UNTRUSTED`) and advisory LLM/heuristic intent-drift detection | **Implemented** |
 | **Red-Team Attack Arena** | Automated 15-scenario attack & benign evaluation suite reporting Block Rate, False-Positive Rate, and latency | Planned |
 
 ---

@@ -10,6 +10,15 @@ DEFAULT_V1_RULES = {
     "max_token_ttl_seconds": 900,
     "max_delegation_depth_cap": 3,
     "blocked_tools": [],
+    "taint_policy": {
+        "sensitive_tools": ["send_email", "issue_refund", "delete_record"],
+        "declassified_tools": [],
+    },
+    "ai_guard": {
+        "enabled": True,
+        "block_on_drift": True,
+        "drift_threshold": 0.75,
+    },
 }
 
 

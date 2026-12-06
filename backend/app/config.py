@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     aegisthra_max_calls_cap: int = 100
     aegisthra_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Advisory AI intent-drift guardrail (offline-first by default)
+    aegisthra_ai_mode: Literal["offline", "ollama"] = "offline"
+    aegisthra_ollama_url: str = "http://127.0.0.1:11434"
+    aegisthra_ai_model: str = "llama3.2:3b"
+
     @field_validator("aegisthra_operator_key")
     @classmethod
     def validate_operator_key(cls, v: str) -> str:

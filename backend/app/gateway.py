@@ -10,11 +10,17 @@ from app.audit import commit_allow_with_audit_chain, record_deny_audit_isolated
 from app.config import Settings
 from app.db_models import Agent, ExecutedRequest, IssuedToken
 from app.schemas import GatewayExecuteRequest, GatewayExecuteResponse
+from app.security.ai_guard import evaluate_ai_intent_drift
 from app.security.keys import KeyRegistry
 from app.security.policy import (
     PolicyViolationError,
     get_active_policy,
     validate_policy_and_arguments,
+)
+from app.security.provenance import (
+    ProvenanceViolationError,
+    enforce_provenance_policy,
+    propagate_provenance,
 )
 from app.security.tokens import (
     TokenValidationError,
@@ -38,6 +44,8 @@ def _deny_response(
     reason_detail: str,
     layer: str,
     policy_version: str,
+    provenance: list[str] | None = None,
+    ai_assessment: dict[str, Any] | None = None,
 ) -> JSONResponse:
     audit_seq = record_deny_audit_isolated(
         session_factory,
@@ -51,6 +59,8 @@ def _deny_response(
         reason_detail=reason_detail,
         layer=layer,
         policy_version=policy_version,
+        provenance=provenance,
+        ai_assessment=ai_assessment,
     )
     payload = GatewayExecuteResponse(
         decision="DENY",
@@ -58,6 +68,8 @@ def _deny_response(
         reason_detail=reason_detail,
         layer=layer,
         audit_seq=audit_seq,
+        provenance=list(provenance or []),
+        ai_assessment=ai_assessment,
         result=None,
     )
     return JSONResponse(status_code=status_code, content=payload.model_dump())
@@ -79,8 +91,9 @@ def execute_gateway_request(
        delegation chain, and active `policies` DB state.
     3. Enforce atomic `max_calls`, `request_id` deduplication, and scoped idempotency.
     4. Enforce deterministic policy rules and strict tool argument validation.
-    5. Execute local protected tool and commit hash-chained ALLOW audit atomically.
-       On any denial/error, rollback execution txn and durably persist DENY in isolated audit txn.
+    5. Propagate provenance labels and enforce deterministic taint policy.
+    6. Run advisory AI intent-drift assessment (can escalate to DENY, never override DENY).
+    7. Execute local protected tool and commit hash-chained ALLOW audit atomically.
     """
     fallback_policy_ver = settings.aegisthra_policy_version
 
@@ -219,7 +232,6 @@ def execute_gateway_request(
                     policy_version=policy_ver,
                 )
 
-        # Bind every JWT claim against authoritative DB state and active policy version
         claims_match = (
             token_row.agent_id == claim_agent_id
             and token_row.task_id == claim_task_id
@@ -330,6 +342,71 @@ def execute_gateway_request(
                 policy_version=policy_ver,
             )
 
+        # Deterministic provenance propagation & taint gate
+        provenance_chain, is_tainted = propagate_provenance(
+            token_row.accumulated_provenance, req.context_provenance
+        )
+        try:
+            enforce_provenance_policy(
+                tool_name=req.tool_name,
+                provenance_chain=provenance_chain,
+                is_tainted=is_tainted,
+                policy_rules=active_policy.rules_json,
+            )
+        except ProvenanceViolationError as exc:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=403,
+                agent_id=agent.id,
+                jti=token_row.jti,
+                task_id=token_row.task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code=exc.reason_code,
+                reason_detail=exc.detail,
+                layer="TAINT",
+                policy_version=policy_ver,
+                provenance=provenance_chain,
+            )
+
+        # Advisory AI Intent-Drift Assessment (can escalate to DENY, never override DENY)
+        ai_cfg = (active_policy.rules_json or {}).get("ai_guard") or {}
+        ai_assessment_dict: dict[str, Any] | None = None
+        if ai_cfg.get("enabled", True):
+            assessment = evaluate_ai_intent_drift(
+                settings=settings,
+                task_intent=token_row.task_intent,
+                tool_name=req.tool_name,
+                arguments=req.arguments,
+                context_excerpt=req.context_excerpt,
+                is_tainted=is_tainted,
+            )
+            ai_assessment_dict = assessment.model_dump()
+            drift_threshold = float(ai_cfg.get("drift_threshold", 0.75))
+            if ai_cfg.get("block_on_drift", True) and assessment.risk_score >= drift_threshold:
+                exec_db.rollback()
+                return _deny_response(
+                    session_factory,
+                    status_code=403,
+                    agent_id=agent.id,
+                    jti=token_row.jti,
+                    task_id=token_row.task_id,
+                    request_id=req.request_id,
+                    tool_name=req.tool_name,
+                    raw_args=req.arguments,
+                    reason_code="AI_INTENT_DRIFT",
+                    reason_detail="; ".join(assessment.reasons) or "Semantic intent drift detected.",
+                    layer="AI_GUARD",
+                    policy_version=policy_ver,
+                    provenance=provenance_chain,
+                    ai_assessment=ai_assessment_dict,
+                )
+
+        # Persist propagated provenance onto token session when allowed
+        token_row.accumulated_provenance = provenance_chain
+
         try:
             tool_result = execute_protected_tool(exec_db, agent.id, req.tool_name, validated_args)
         except ToolExecutionError as exc:
@@ -347,6 +424,8 @@ def execute_gateway_request(
                 reason_detail=exc.detail,
                 layer="TOOL",
                 policy_version=policy_ver,
+                provenance=provenance_chain,
+                ai_assessment=ai_assessment_dict,
             )
 
         audit_row = commit_allow_with_audit_chain(
@@ -358,6 +437,8 @@ def execute_gateway_request(
             tool_name=req.tool_name,
             raw_args=req.arguments,
             policy_version=policy_ver,
+            provenance=provenance_chain,
+            ai_assessment=ai_assessment_dict,
         )
 
         payload = GatewayExecuteResponse(
@@ -366,6 +447,8 @@ def execute_gateway_request(
             reason_detail="Request verified and executed via Aegisthra gateway.",
             layer="GATEWAY",
             audit_seq=audit_row.seq,
+            provenance=provenance_chain,
+            ai_assessment=ai_assessment_dict,
             result=tool_result,
         )
         return JSONResponse(status_code=200, content=payload.model_dump())

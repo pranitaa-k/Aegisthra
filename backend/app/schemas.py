@@ -3,6 +3,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.security.provenance import ProvenanceLabel
+
 ALLOWED_TOOLS: tuple[str, ...] = (
     "read_invoice",
     "query_customers",
@@ -126,6 +128,19 @@ class PolicyRulesSchema(StrictBaseModel):
     max_token_ttl_seconds: int = Field(default=900, ge=5, le=3600)
     max_delegation_depth_cap: int = Field(default=3, ge=0, le=5)
     blocked_tools: list[ToolName] = Field(default_factory=list)
+    taint_policy: dict[str, list[ToolName]] = Field(
+        default_factory=lambda: {
+            "sensitive_tools": ["send_email", "issue_refund", "delete_record"],
+            "declassified_tools": [],
+        }
+    )
+    ai_guard: dict[str, Any] = Field(
+        default_factory=lambda: {
+            "enabled": True,
+            "block_on_drift": True,
+            "drift_threshold": 0.75,
+        }
+    )
 
 
 class PolicyUpsertRequest(StrictBaseModel):
@@ -205,6 +220,8 @@ class GatewayExecuteRequest(StrictBaseModel):
     request_id: str = Field(..., pattern=r"^[A-Za-z0-9_-]{8,64}$")
     tool_name: str = Field(..., min_length=1, max_length=64)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    context_provenance: list[ProvenanceLabel] = Field(default_factory=list)
+    context_excerpt: str | None = Field(default=None, max_length=1500)
 
 
 class GatewayExecuteResponse(BaseModel):
@@ -213,6 +230,8 @@ class GatewayExecuteResponse(BaseModel):
     reason_detail: str
     layer: str
     audit_seq: int
+    provenance: list[str] = Field(default_factory=list)
+    ai_assessment: dict[str, Any] | None = None
     result: dict[str, Any] | None = None
 
 
@@ -235,6 +254,8 @@ class AuditEventResponse(BaseModel):
     reason_detail: str
     layer: str
     policy_version: str
+    provenance: list[str] = Field(default_factory=list)
+    ai_assessment: dict[str, Any] | None = None
     prev_hash: str
     entry_hash: str
 

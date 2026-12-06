@@ -52,6 +52,7 @@ class IssuedToken(Base):
     uses_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     delegation_depth: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     max_delegation_depth: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    accumulated_provenance: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     issued_at_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
     nbf_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
     expires_at_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -106,6 +107,8 @@ class AuditEvent(Base):
     reason_detail: Mapped[str] = mapped_column(String(300), nullable=False)
     layer: Mapped[str] = mapped_column(String(32), nullable=False)
     policy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    provenance: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    ai_assessment: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     prev_hash: Mapped[str] = mapped_column(String(64), default="0" * 64, nullable=False)
     entry_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
 

@@ -202,6 +202,8 @@ export async function executeGatewayTool(
     request_id: string
     tool_name: string
     arguments: Record<string, unknown>
+    context_provenance?: string[]
+    context_excerpt?: string
   },
 ): Promise<{ status: number; body: GatewayResponse }> {
   const res = await fetch(`${API_BASE}/api/gateway/execute`, {

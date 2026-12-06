@@ -65,12 +65,30 @@ export interface TokenSummary {
   revoked_reason: string | null
 }
 
+export type ProvenanceLabel =
+  | 'TRUSTED_OPERATOR'
+  | 'TRUSTED_INTERNAL_DB'
+  | 'USER_INPUT'
+  | 'EXTERNAL_DOCUMENT'
+  | 'EXTERNAL_TOOL_OUTPUT'
+  | 'AGENT_DERIVED_UNTRUSTED'
+
+export interface AIAssessment {
+  mode: string
+  risk_score: number
+  verdict: 'ALIGNED' | 'SUSPICIOUS' | 'DRIFT_DETECTED'
+  reasons: string[]
+  advisory_only: boolean
+}
+
 export interface GatewayResponse {
   decision: 'ALLOW' | 'DENY'
   reason_code: string
   reason_detail: string
   layer: string
   audit_seq: number
+  provenance: string[]
+  ai_assessment: AIAssessment | null
   result: Record<string, unknown> | null
 }
 
@@ -91,6 +109,8 @@ export interface AuditEvent {
   reason_detail: string
   layer: string
   policy_version: string
+  provenance: string[]
+  ai_assessment: AIAssessment | null
   prev_hash: string
   entry_hash: string
 }
