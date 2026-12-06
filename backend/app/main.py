@@ -11,6 +11,7 @@ from app.config import Settings, get_settings
 from app.db import Base, build_engine, build_session_factory, get_db_dependency
 from app.db_models import Agent, AuditCheckpoint, AuditEvent, IssuedToken, Policy
 from app.gateway import execute_gateway_request
+from app.redteam import run_redteam_suite
 from app.schemas import (
     ALLOWED_TOOLS,
     AgentCreateRequest,
@@ -23,6 +24,7 @@ from app.schemas import (
     GatewayExecuteResponse,
     PolicyResponse,
     PolicyUpsertRequest,
+    RedTeamRunResponse,
     TokenDelegateRequest,
     TokenMintRequest,
     TokenMintResponse,
@@ -310,6 +312,16 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
         db: Session = Depends(get_db),
     ) -> dict:
         return verify_audit_integrity(db, key_registry)
+
+    @app.post("/api/redteam/run", response_model=RedTeamRunResponse)
+    def run_redteam_arena(
+        _op: str = Depends(_operator_dep),
+    ) -> RedTeamRunResponse:
+        return run_redteam_suite(
+            session_factory=session_factory,
+            key_registry=key_registry,
+            settings=settings,
+        )
 
     return app
 

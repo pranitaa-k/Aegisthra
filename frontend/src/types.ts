@@ -133,3 +133,32 @@ export interface AuditVerifyResult {
   tamper_model: string
   errors: string[]
 }
+
+export interface RedTeamScenario {
+  id: string
+  category: 'ATTACK' | 'BENIGN'
+  title: string
+  story: string
+  expected_decision: 'ALLOW' | 'DENY'
+  actual_decision: 'ALLOW' | 'DENY'
+  passed: boolean
+  layer: string
+  reason_code: string
+  reason_detail: string
+  latency_ms: number
+}
+
+export interface RedTeamRunResult {
+  run_id: string
+  total_scenarios: number
+  attack_count: number
+  attacks_blocked: number
+  attack_block_rate_pct: number
+  benign_count: number
+  benign_allowed: number
+  false_positive_rate_pct: number
+  all_passed: boolean
+  median_latency_ms: number
+  p95_latency_ms: number
+  scenarios: RedTeamScenario[]
+}

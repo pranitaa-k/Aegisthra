@@ -10,6 +10,7 @@ import {
   mintToken,
   registerAgent,
   revokeToken,
+  runRedTeamArena,
   signAuditCheckpoint,
   toggleAgentStatus,
   upsertPolicy,
@@ -23,6 +24,7 @@ import type {
   MintedToken,
   Policy,
   ProvenanceLabel,
+  RedTeamRunResult,
   TokenSummary,
   ToolName,
 } from './types'
@@ -92,6 +94,9 @@ export default function App() {
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([])
   const [auditFilter, setAuditFilter] = useState<'ALL' | 'ALLOW' | 'DENY'>('ALL')
   const [auditVerify, setAuditVerify] = useState<AuditVerifyResult | null>(null)
+  const [redTeamResult, setRedTeamResult] = useState<RedTeamRunResult | null>(null)
+  const [redTeamRunning, setRedTeamRunning] = useState(false)
+  const [redTeamFilter, setRedTeamFilter] = useState<'ALL' | 'ATTACK' | 'BENIGN'>('ALL')
 
   // Register agent state
   const [newAgentId, setNewAgentId] = useState('')
@@ -180,6 +185,7 @@ export default function App() {
     setPolicies([])
     setAuditEvents([])
     setAuditVerify(null)
+    setRedTeamResult(null)
     setStatusBanner('Operator key cleared from memory.')
   }
 
@@ -413,6 +419,153 @@ export default function App() {
             </p>
           )}
         </section>
+
+        {/* Red-Team & Visual Story Arena (Slice 4) */}
+        {operatorKey && (
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-white">
+                  Red-Team Security Arena (15 Attack Scenarios + 3 Normal Workflows)
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Runs real end-to-end attacks &amp; legitimate workflows through Aegisthra in plain English and reports live enforcement metrics.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={redTeamRunning}
+                onClick={async () => {
+                  setAuthError(null)
+                  setRedTeamRunning(true)
+                  try {
+                    const res = await runRedTeamArena(operatorKey)
+                    setRedTeamResult(res)
+                    await refreshControlPlane(operatorKey)
+                    setStatusBanner(
+                      `Red-Team Arena run ${res.run_id} finished: ${res.attacks_blocked}/${res.attack_count} attacks blocked (${res.attack_block_rate_pct}%).`,
+                    )
+                  } catch (err) {
+                    setAuthError(err instanceof Error ? err.message : 'Red-Team run failed.')
+                  } finally {
+                    setRedTeamRunning(false)
+                  }
+                }}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {redTeamRunning ? 'Running 18 Scenarios...' : 'Run All 18 Security Scenarios'}
+              </button>
+            </div>
+
+            {redTeamResult && (
+              <div className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+                    <p className="text-[11px] text-slate-400">Attack Block Rate</p>
+                    <p className="mt-1 text-xl font-bold text-emerald-300">
+                      {redTeamResult.attack_block_rate_pct}%
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {redTeamResult.attacks_blocked} / {redTeamResult.attack_count} attacks blocked
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+                    <p className="text-[11px] text-slate-400">False-Positive Rate</p>
+                    <p className="mt-1 text-xl font-bold text-sky-300">
+                      {redTeamResult.false_positive_rate_pct}%
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {redTeamResult.benign_allowed} / {redTeamResult.benign_count} normal tasks allowed
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+                    <p className="text-[11px] text-slate-400">Gateway Latency</p>
+                    <p className="mt-1 text-xl font-bold text-white">
+                      {redTeamResult.median_latency_ms} ms
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      median · p95 {redTeamResult.p95_latency_ms} ms
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950 p-3">
+                    <p className="text-[11px] text-slate-400">Suite Verdict</p>
+                    <p
+                      className={`mt-1 text-xl font-bold ${
+                        redTeamResult.all_passed ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      {redTeamResult.all_passed ? 'ALL PASSED' : 'FAILURES'}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Run #{redTeamResult.run_id} ({redTeamResult.total_scenarios} checks)
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {(['ALL', 'ATTACK', 'BENIGN'] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setRedTeamFilter(f)}
+                      className={`rounded px-3 py-1 text-xs font-medium ${
+                        redTeamFilter === f
+                          ? 'bg-indigo-600 text-white'
+                          : 'border border-slate-700 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-800 text-slate-400">
+                      <tr>
+                        <th className="py-2 pr-3">ID</th>
+                        <th className="py-2 pr-3">Scenario &amp; Plain-English Story</th>
+                        <th className="py-2 pr-3">Verdict</th>
+                        <th className="py-2 pr-3">Defense Layer</th>
+                        <th className="py-2 pr-3">Reason Code</th>
+                        <th className="py-2 text-right">Latency</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {redTeamResult.scenarios
+                        .filter((s) => redTeamFilter === 'ALL' || s.category === redTeamFilter)
+                        .map((s) => (
+                          <tr key={s.id} className="hover:bg-slate-950/60">
+                            <td className="py-2 pr-3 font-mono text-slate-300">{s.id}</td>
+                            <td className="py-2 pr-3">
+                              <div className="font-medium text-white">{s.title}</div>
+                              <div className="text-[11px] text-slate-400">{s.story}</div>
+                            </td>
+                            <td className="py-2 pr-3">
+                              <span
+                                className={`rounded px-2 py-0.5 font-semibold ${
+                                  s.actual_decision === 'ALLOW'
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-rose-500/15 text-rose-300'
+                                }`}
+                              >
+                                {s.actual_decision}
+                              </span>
+                            </td>
+                            <td className="py-2 pr-3 font-mono text-sky-300">{s.layer}</td>
+                            <td className="py-2 pr-3 font-mono text-slate-200">{s.reason_code}</td>
+                            <td className="py-2 text-right font-mono text-slate-400">
+                              {s.latency_ms} ms
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Control Plane Grid */}
         {operatorKey && (

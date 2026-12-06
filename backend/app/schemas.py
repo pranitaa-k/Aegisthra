@@ -279,3 +279,32 @@ class AuditVerifyResponse(BaseModel):
     latest_entry_hash: str | None
     tamper_model: str
     errors: list[str]
+
+
+class RedTeamScenarioResult(BaseModel):
+    id: str
+    category: Literal["ATTACK", "BENIGN"]
+    title: str
+    story: str
+    expected_decision: Literal["ALLOW", "DENY"]
+    actual_decision: Literal["ALLOW", "DENY"]
+    passed: bool
+    layer: str
+    reason_code: str
+    reason_detail: str
+    latency_ms: float
+
+
+class RedTeamRunResponse(BaseModel):
+    run_id: str
+    total_scenarios: int
+    attack_count: int
+    attacks_blocked: int
+    attack_block_rate_pct: float
+    benign_count: int
+    benign_allowed: int
+    false_positive_rate_pct: float
+    all_passed: bool
+    median_latency_ms: float
+    p95_latency_ms: float
+    scenarios: list[RedTeamScenarioResult]

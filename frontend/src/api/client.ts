@@ -6,6 +6,7 @@ import type {
   GatewayResponse,
   MintedToken,
   Policy,
+  RedTeamRunResult,
   TokenSummary,
   ToolName,
 } from '../types'
@@ -191,6 +192,14 @@ export async function signAuditCheckpoint(operatorKey: string): Promise<AuditChe
 
 export async function verifyAuditChain(operatorKey: string): Promise<AuditVerifyResult> {
   const res = await fetch(`${API_BASE}/api/audit/verify`, {
+    headers: opHeaders(operatorKey),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function runRedTeamArena(operatorKey: string): Promise<RedTeamRunResult> {
+  const res = await fetch(`${API_BASE}/api/redteam/run`, {
+    method: 'POST',
     headers: opHeaders(operatorKey),
   })
   return parseJsonOrThrow(res)
