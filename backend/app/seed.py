@@ -1,10 +1,35 @@
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db_models import Agent, DemoCustomer, DemoInvoice, DemoWorkspaceRecord
+from app.db_models import Agent, DemoCustomer, DemoInvoice, DemoWorkspaceRecord, Policy
+
+DEFAULT_V1_RULES = {
+    "send_email": {"allowed_domains": ["company.local", "test.local"]},
+    "issue_refund": {"max_amount_cents": 50000},
+    "delete_record": {"allowed_types": ["draft_note", "temp_export"]},
+    "max_token_ttl_seconds": 900,
+    "max_delegation_depth_cap": 3,
+    "blocked_tools": [],
+}
 
 
 def seed_demo_data(db: Session) -> None:
-    """Populate idempotent local-only demo records and a default Finance Assistant agent."""
+    """Populate idempotent local-only demo records, active v1 policy, and default agent."""
+    active_policy = db.execute(select(Policy).where(Policy.is_active.is_(True))).scalar_one_or_none()
+    if active_policy is None:
+        v1 = db.get(Policy, "v1")
+        if v1 is None:
+            db.add(
+                Policy(
+                    version="v1",
+                    description="Default zero-trust baseline policy",
+                    rules_json=DEFAULT_V1_RULES,
+                    is_active=True,
+                )
+            )
+        else:
+            v1.is_active = True
+
     if not db.get(DemoCustomer, "CUST-1001"):
         db.add_all(
             [

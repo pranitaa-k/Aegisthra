@@ -15,22 +15,41 @@ export interface Agent {
   created_at: string
 }
 
+export interface Policy {
+  version: string
+  description: string
+  rules_json: {
+    send_email?: { allowed_domains?: string[] }
+    issue_refund?: { max_amount_cents?: number }
+    delete_record?: { allowed_types?: string[] }
+    max_token_ttl_seconds?: number
+    max_delegation_depth_cap?: number
+    blocked_tools?: ToolName[]
+  }
+  is_active: boolean
+  created_at: string
+}
+
 export interface MintedToken {
   token: string
   jti: string
   kid: string
   agent_id: string
+  parent_jti: string | null
   task_id: string
   scope: ToolName[]
   constraints: Record<string, unknown>
   policy_version: string
   max_calls: number
+  delegation_depth: number
+  max_delegation_depth: number
   expires_at_epoch: number
 }
 
 export interface TokenSummary {
   jti: string
   agent_id: string
+  parent_jti: string | null
   task_id: string
   task_intent: string
   scope: string[]
@@ -38,6 +57,8 @@ export interface TokenSummary {
   kid: string
   max_calls: number
   uses_count: number
+  delegation_depth: number
+  max_delegation_depth: number
   issued_at_epoch: number
   expires_at_epoch: number
   revoked_at: string | null
@@ -57,6 +78,7 @@ export interface AuditEvent {
   seq: number
   event_id: string
   timestamp: string
+  timestamp_iso: string
   agent_id: string | null
   jti: string | null
   task_id: string | null
@@ -69,4 +91,25 @@ export interface AuditEvent {
   reason_detail: string
   layer: string
   policy_version: string
+  prev_hash: string
+  entry_hash: string
+}
+
+export interface AuditCheckpoint {
+  id: number
+  up_to_seq: number
+  root_entry_hash: string
+  kid: string
+  ed25519_signature: string
+  created_at: string
+}
+
+export interface AuditVerifyResult {
+  valid: boolean
+  total_events: number
+  verified_checkpoints: number
+  latest_seq: number | null
+  latest_entry_hash: string | null
+  tamper_model: string
+  errors: string[]
 }

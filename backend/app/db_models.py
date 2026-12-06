@@ -39,6 +39,9 @@ class IssuedToken(Base):
     agent_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("agents.id", ondelete="RESTRICT"), index=True, nullable=False
     )
+    parent_jti: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("issued_tokens.jti", ondelete="RESTRICT"), index=True, nullable=True
+    )
     task_id: Mapped[str] = mapped_column(String(64), nullable=False)
     task_intent: Mapped[str] = mapped_column(String(300), nullable=False)
     scope: Mapped[list[str]] = mapped_column(JSON, nullable=False)
@@ -54,6 +57,16 @@ class IssuedToken(Base):
     expires_at_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+
+class Policy(Base):
+    __tablename__ = "policies"
+
+    version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    description: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    rules_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class ExecutedRequest(Base):
@@ -80,6 +93,7 @@ class AuditEvent(Base):
     seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     event_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    timestamp_iso: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     agent_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     jti: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -92,6 +106,19 @@ class AuditEvent(Base):
     reason_detail: Mapped[str] = mapped_column(String(300), nullable=False)
     layer: Mapped[str] = mapped_column(String(32), nullable=False)
     policy_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    prev_hash: Mapped[str] = mapped_column(String(64), default="0" * 64, nullable=False)
+    entry_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+
+
+class AuditCheckpoint(Base):
+    __tablename__ = "audit_checkpoints"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    up_to_seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    root_entry_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    kid: Mapped[str] = mapped_column(String(64), nullable=False)
+    ed25519_signature: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class DemoCustomer(Base):

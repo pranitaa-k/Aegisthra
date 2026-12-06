@@ -46,8 +46,8 @@ flowchart LR
 | **Durable Redacted Auditing** | Atomic tool + `ALLOW` commit; independent isolated session commits `DENY` events even after execution rollback; secrets/JWTs redacted | **Implemented** |
 | **React Security Console** | Agent registry, token mint/revoke, live attack/normal demo buttons, and filterable audit table (in-memory operator auth only) | **Implemented** |
 | **Automated CI** | GitHub Actions running Alembic upgrade checks, Pytest security suite, and TypeScript/Vite production build | **Implemented** |
-| **Delegation & Policy Versioning** | Child token delegation (`child_scope ⊆ parent_scope`, depth limits) and declarative policy management | Planned |
-| **Tamper-Evident Audit & Postgres** | Canonical SHA-256 hash chaining, Ed25519-signed checkpoints, `/api/audit/verify`, and PostgreSQL Docker Compose profile | Planned |
+| **Delegation & Policy Versioning** | Child token delegation (`child_scope ⊆ parent_scope`, depth limits, ancestor revocation) and declarative policy management | **Implemented** |
+| **Tamper-Evident Audit & Postgres** | Canonical SHA-256 hash chaining, Ed25519-signed checkpoints, `/api/audit/verify`, and PostgreSQL Docker Compose + CI | **Implemented** |
 | **Provenance Taint & AI Guard** | Structured untrusted-data provenance tracking and advisory LLM intent-drift detection (never overrides deterministic denials) | Planned |
 | **Red-Team Attack Arena** | Automated 15-scenario attack & benign evaluation suite reporting Block Rate, False-Positive Rate, and latency | Planned |
 

@@ -58,6 +58,17 @@ class TokenMintRequest(StrictBaseModel):
     constraints: dict[str, Any] = Field(default_factory=dict)
     ttl_seconds: int = Field(default=300, ge=5, le=900)
     max_calls: int = Field(default=5, ge=1, le=100)
+    max_delegation_depth: int = Field(default=0, ge=0, le=3)
+
+
+class TokenDelegateRequest(StrictBaseModel):
+    child_agent_id: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{2,63}$")
+    task_intent: str | None = Field(default=None, min_length=3, max_length=300)
+    scope: list[ToolName] = Field(..., min_length=1)
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    ttl_seconds: int = Field(default=180, ge=5, le=900)
+    max_calls: int = Field(default=3, ge=1, le=100)
+    max_delegation_depth: int = Field(default=0, ge=0, le=3)
 
 
 class TokenMintResponse(BaseModel):
@@ -65,11 +76,14 @@ class TokenMintResponse(BaseModel):
     jti: str
     kid: str
     agent_id: str
+    parent_jti: str | None = None
     task_id: str
     scope: list[str]
     constraints: dict[str, Any]
     policy_version: str
     max_calls: int
+    delegation_depth: int = 0
+    max_delegation_depth: int = 0
     expires_at_epoch: int
 
 
@@ -82,6 +96,7 @@ class TokenSummaryResponse(BaseModel):
 
     jti: str
     agent_id: str
+    parent_jti: str | None = None
     task_id: str
     task_intent: str
     scope: list[str]
@@ -89,10 +104,44 @@ class TokenSummaryResponse(BaseModel):
     kid: str
     max_calls: int
     uses_count: int
+    delegation_depth: int = 0
+    max_delegation_depth: int = 0
     issued_at_epoch: int
     expires_at_epoch: int
     revoked_at: datetime | None
     revoked_reason: str | None
+
+
+# --- Declarative Policy Schemas (Slice 2) ---
+
+
+class PolicyRulesSchema(StrictBaseModel):
+    send_email: dict[str, list[str]] = Field(
+        default_factory=lambda: {"allowed_domains": ["company.local", "test.local"]}
+    )
+    issue_refund: dict[str, int] = Field(default_factory=lambda: {"max_amount_cents": 50000})
+    delete_record: dict[str, list[str]] = Field(
+        default_factory=lambda: {"allowed_types": ["draft_note", "temp_export"]}
+    )
+    max_token_ttl_seconds: int = Field(default=900, ge=5, le=3600)
+    max_delegation_depth_cap: int = Field(default=3, ge=0, le=5)
+    blocked_tools: list[ToolName] = Field(default_factory=list)
+
+
+class PolicyUpsertRequest(StrictBaseModel):
+    version: str = Field(..., pattern=r"^v[0-9]{1,8}(\.[0-9]{1,4})?$")
+    description: str = Field(default="", max_length=300)
+    rules: PolicyRulesSchema
+
+
+class PolicyResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    version: str
+    description: str
+    rules_json: dict[str, Any]
+    is_active: bool
+    created_at: datetime
 
 
 # --- Protected Tool Argument Schemas (Strict Slice 1 Validation) ---
@@ -149,7 +198,7 @@ class DeleteRecordArgs(StrictBaseModel):
     idempotency_key: str = Field(..., pattern=r"^[A-Za-z0-9_-]{8,64}$")
 
 
-# --- Gateway Execution Schemas ---
+# --- Gateway Execution & Audit Schemas ---
 
 
 class GatewayExecuteRequest(StrictBaseModel):
@@ -173,6 +222,7 @@ class AuditEventResponse(BaseModel):
     seq: int
     event_id: str
     timestamp: datetime
+    timestamp_iso: str
     agent_id: str | None
     jti: str | None
     task_id: str | None
@@ -185,3 +235,26 @@ class AuditEventResponse(BaseModel):
     reason_detail: str
     layer: str
     policy_version: str
+    prev_hash: str
+    entry_hash: str
+
+
+class AuditCheckpointResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    up_to_seq: int
+    root_entry_hash: str
+    kid: str
+    ed25519_signature: str
+    created_at: datetime
+
+
+class AuditVerifyResponse(BaseModel):
+    valid: bool
+    total_events: int
+    verified_checkpoints: int
+    latest_seq: int | None
+    latest_entry_hash: str | None
+    tamper_model: str
+    errors: list[str]

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.config import Settings
+from app.db import Base, build_engine
 from app.main import create_app
 
 TEST_OPERATOR_KEY = "test-operator-key-at-least-16-chars"
@@ -15,10 +16,20 @@ TEST_OPERATOR_KEY = "test-operator-key-at-least-16-chars"
 
 @pytest.fixture()
 def app_instance(tmp_path: Path):
-    db_file = tmp_path / "test_aegisthra.db"
+    pg_url = os.getenv("AEGISTHRA_TEST_POSTGRES_URL")
+    if pg_url:
+        pg_engine = build_engine(pg_url)
+        Base.metadata.drop_all(bind=pg_engine)
+        Base.metadata.create_all(bind=pg_engine)
+        pg_engine.dispose()
+        db_url = pg_url
+    else:
+        db_file = tmp_path / "test_aegisthra.db"
+        db_url = f"sqlite:///{db_file.as_posix()}"
+
     settings = Settings(
         aegisthra_env="test",
-        aegisthra_database_url=f"sqlite:///{db_file.as_posix()}",
+        aegisthra_database_url=db_url,
         aegisthra_operator_key=TEST_OPERATOR_KEY,
         aegisthra_key_id="test-kid-1",
     )

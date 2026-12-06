@@ -6,13 +6,21 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.audit import record_deny_audit_isolated, stage_allow_audit_in_txn
+from app.audit import commit_allow_with_audit_chain, record_deny_audit_isolated
 from app.config import Settings
 from app.db_models import Agent, ExecutedRequest, IssuedToken
 from app.schemas import GatewayExecuteRequest, GatewayExecuteResponse
 from app.security.keys import KeyRegistry
-from app.security.policy import PolicyViolationError, validate_policy_and_arguments
-from app.security.tokens import TokenValidationError, verify_capability_jwt
+from app.security.policy import (
+    PolicyViolationError,
+    get_active_policy,
+    validate_policy_and_arguments,
+)
+from app.security.tokens import (
+    TokenValidationError,
+    check_ancestor_chain_active,
+    verify_capability_jwt,
+)
 from app.tools.protected_tools import ToolExecutionError, execute_protected_tool
 
 
@@ -67,13 +75,14 @@ def execute_gateway_request(
     Fail-closed zero-trust gateway pipeline.
 
     1. Verify Ed25519 (EdDSA) JWT signature and claims.
-    2. Bind verified JWT claims to authoritative `issued_tokens` and `agents` DB state.
+    2. Bind verified JWT claims to authoritative `issued_tokens`, `agents`, ancestor
+       delegation chain, and active `policies` DB state.
     3. Enforce atomic `max_calls`, `request_id` deduplication, and scoped idempotency.
-    4. Enforce deterministic scope, agent ceiling, and strict tool argument validation.
-    5. Execute local protected tool and stage ALLOW audit inside the same DB transaction.
+    4. Enforce deterministic policy rules and strict tool argument validation.
+    5. Execute local protected tool and commit hash-chained ALLOW audit atomically.
        On any denial/error, rollback execution txn and durably persist DENY in isolated audit txn.
     """
-    policy_ver = settings.aegisthra_policy_version
+    fallback_policy_ver = settings.aegisthra_policy_version
 
     if not raw_token:
         return _deny_response(
@@ -88,7 +97,7 @@ def execute_gateway_request(
             reason_code="TOKEN_MISSING",
             reason_detail="X-Capability-Token header is required.",
             layer="TOKEN",
-            policy_version=policy_ver,
+            policy_version=fallback_policy_ver,
         )
 
     try:
@@ -106,7 +115,7 @@ def execute_gateway_request(
             reason_code=exc.reason_code,
             reason_detail=exc.detail,
             layer="TOKEN",
-            policy_version=policy_ver,
+            policy_version=fallback_policy_ver,
         )
 
     claim_agent_id = str(claims["sub"])
@@ -114,7 +123,11 @@ def execute_gateway_request(
     claim_task_id = str(claims["task_id"])
 
     exec_db: Session = session_factory()
+    policy_ver = fallback_policy_ver
     try:
+        active_policy = get_active_policy(exec_db, fallback_policy_ver)
+        policy_ver = active_policy.version
+
         token_stmt = select(IssuedToken).where(IssuedToken.jti == claim_jti).with_for_update()
         token_row = exec_db.execute(token_stmt).scalar_one_or_none()
         if token_row is None:
@@ -187,13 +200,34 @@ def execute_gateway_request(
                 policy_version=policy_ver,
             )
 
-        # Bind every JWT claim against authoritative DB state
+        if token_row.parent_jti:
+            ancestors_ok, ancestor_err = check_ancestor_chain_active(exec_db, token_row)
+            if not ancestors_ok:
+                exec_db.rollback()
+                return _deny_response(
+                    session_factory,
+                    status_code=403,
+                    agent_id=agent.id,
+                    jti=token_row.jti,
+                    task_id=token_row.task_id,
+                    request_id=req.request_id,
+                    tool_name=req.tool_name,
+                    raw_args=req.arguments,
+                    reason_code="ANCESTOR_REVOKED",
+                    reason_detail=ancestor_err or "Delegation ancestor is revoked or invalid.",
+                    layer="DELEGATION",
+                    policy_version=policy_ver,
+                )
+
+        # Bind every JWT claim against authoritative DB state and active policy version
         claims_match = (
             token_row.agent_id == claim_agent_id
             and token_row.task_id == claim_task_id
             and set(token_row.scope or []) == set(claims.get("scope") or [])
             and (token_row.constraints or {}) == (claims.get("constraints") or {})
             and int(token_row.expires_at_epoch) == int(claims["exp"])
+            and token_row.delegation_depth == claims.get("delegation_depth", 0)
+            and token_row.parent_jti == claims.get("parent_jti")
             and token_row.policy_version == claims.get("policy_version") == policy_ver
         )
         if not claims_match:
@@ -208,7 +242,7 @@ def execute_gateway_request(
                 tool_name=req.tool_name,
                 raw_args=req.arguments,
                 reason_code="TOKEN_DB_MISMATCH",
-                reason_detail="Token claims do not match authoritative database record or policy version.",
+                reason_detail="Token claims do not match authoritative database record or active policy version.",
                 layer="TOKEN_DB",
                 policy_version=policy_ver,
             )
@@ -277,6 +311,7 @@ def execute_gateway_request(
                 token_scope=token_row.scope,
                 agent_ceiling=agent.allowed_tools_ceiling,
                 token_constraints=token_row.constraints,
+                policy_rules=active_policy.rules_json,
             )
         except PolicyViolationError as exc:
             exec_db.rollback()
@@ -314,7 +349,7 @@ def execute_gateway_request(
                 policy_version=policy_ver,
             )
 
-        audit_row = stage_allow_audit_in_txn(
+        audit_row = commit_allow_with_audit_chain(
             exec_db,
             agent_id=agent.id,
             jti=token_row.jti,
@@ -324,7 +359,6 @@ def execute_gateway_request(
             raw_args=req.arguments,
             policy_version=policy_ver,
         )
-        exec_db.commit()
 
         payload = GatewayExecuteResponse(
             decision="ALLOW",

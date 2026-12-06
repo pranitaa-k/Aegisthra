@@ -1,8 +1,11 @@
 import type {
   Agent,
+  AuditCheckpoint,
   AuditEvent,
+  AuditVerifyResult,
   GatewayResponse,
   MintedToken,
+  Policy,
   TokenSummary,
   ToolName,
 } from '../types'
@@ -76,6 +79,36 @@ export async function toggleAgentStatus(
   return parseJsonOrThrow(res)
 }
 
+export async function fetchPolicies(operatorKey: string): Promise<Policy[]> {
+  const res = await fetch(`${API_BASE}/api/policies`, {
+    headers: opHeaders(operatorKey),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function upsertPolicy(
+  operatorKey: string,
+  payload: {
+    version: string
+    description: string
+    rules: {
+      send_email: { allowed_domains: string[] }
+      issue_refund: { max_amount_cents: number }
+      delete_record: { allowed_types: string[] }
+      max_token_ttl_seconds: number
+      max_delegation_depth_cap: number
+      blocked_tools: ToolName[]
+    }
+  },
+): Promise<Policy> {
+  const res = await fetch(`${API_BASE}/api/policies`, {
+    method: 'PUT',
+    headers: opHeaders(operatorKey),
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
 export async function mintToken(
   operatorKey: string,
   payload: {
@@ -85,11 +118,33 @@ export async function mintToken(
     scope: ToolName[]
     ttl_seconds: number
     max_calls: number
+    max_delegation_depth: number
   },
 ): Promise<MintedToken> {
   const res = await fetch(`${API_BASE}/api/tokens/mint`, {
     method: 'POST',
     headers: opHeaders(operatorKey),
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function delegateToken(
+  parentCapabilityToken: string,
+  payload: {
+    child_agent_id: string
+    scope: ToolName[]
+    ttl_seconds: number
+    max_calls: number
+    max_delegation_depth: number
+  },
+): Promise<MintedToken> {
+  const res = await fetch(`${API_BASE}/api/tokens/delegate`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Capability-Token': parentCapabilityToken,
+    },
     body: JSON.stringify(payload),
   })
   return parseJsonOrThrow(res)
@@ -121,6 +176,21 @@ export async function fetchAuditEvents(
 ): Promise<AuditEvent[]> {
   const query = decision ? `?decision=${decision}` : ''
   const res = await fetch(`${API_BASE}/api/audit${query}`, {
+    headers: opHeaders(operatorKey),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function signAuditCheckpoint(operatorKey: string): Promise<AuditCheckpoint> {
+  const res = await fetch(`${API_BASE}/api/audit/checkpoint`, {
+    method: 'POST',
+    headers: opHeaders(operatorKey),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function verifyAuditChain(operatorKey: string): Promise<AuditVerifyResult> {
+  const res = await fetch(`${API_BASE}/api/audit/verify`, {
     headers: opHeaders(operatorKey),
   })
   return parseJsonOrThrow(res)

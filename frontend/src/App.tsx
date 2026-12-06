@@ -1,20 +1,27 @@
 import { FormEvent, useEffect, useState } from 'react'
 import {
+  delegateToken,
   executeGatewayTool,
   fetchAgents,
   fetchAuditEvents,
   fetchHealth,
+  fetchPolicies,
   fetchTokens,
   mintToken,
   registerAgent,
   revokeToken,
+  signAuditCheckpoint,
   toggleAgentStatus,
+  upsertPolicy,
+  verifyAuditChain,
 } from './api/client'
 import type {
   Agent,
   AuditEvent,
+  AuditVerifyResult,
   GatewayResponse,
   MintedToken,
+  Policy,
   TokenSummary,
   ToolName,
 } from './types'
@@ -80,8 +87,10 @@ export default function App() {
 
   const [agents, setAgents] = useState<Agent[]>([])
   const [tokens, setTokens] = useState<TokenSummary[]>([])
+  const [policies, setPolicies] = useState<Policy[]>([])
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([])
   const [auditFilter, setAuditFilter] = useState<'ALL' | 'ALLOW' | 'DENY'>('ALL')
+  const [auditVerify, setAuditVerify] = useState<AuditVerifyResult | null>(null)
 
   // Register agent state
   const [newAgentId, setNewAgentId] = useState('')
@@ -98,7 +107,17 @@ export default function App() {
   const [mintScope, setMintScope] = useState<ToolName[]>(['read_invoice', 'query_customers'])
   const [ttlSeconds, setTtlSeconds] = useState(300)
   const [maxCalls, setMaxCalls] = useState(5)
+  const [maxDelegationDepth, setMaxDelegationDepth] = useState(1)
   const [activeMinted, setActiveMinted] = useState<MintedToken | null>(null)
+
+  // Child delegation state (Slice 2)
+  const [childAgentId, setChildAgentId] = useState('finance-assistant')
+  const [childScope, setChildScope] = useState<ToolName[]>(['read_invoice'])
+
+  // Policy versioning state (Slice 2)
+  const [nextPolicyVer, setNextPolicyVer] = useState('v2')
+  const [policyDomains, setPolicyDomains] = useState('company.local')
+  const [policyMaxRefund, setPolicyMaxRefund] = useState(10000)
 
   // Gateway test console state
   const [capabilityTokenInput, setCapabilityTokenInput] = useState('')
@@ -119,14 +138,18 @@ export default function App() {
   }, [])
 
   async function refreshControlPlane(opKey: string, filter = auditFilter) {
-    const [agentList, tokenList, auditList] = await Promise.all([
+    const [agentList, tokenList, policyList, auditList, healthData] = await Promise.all([
       fetchAgents(opKey),
       fetchTokens(opKey),
+      fetchPolicies(opKey),
       fetchAuditEvents(opKey, filter === 'ALL' ? undefined : filter),
+      fetchHealth(),
     ])
     setAgents(agentList)
     setTokens(tokenList)
+    setPolicies(policyList)
     setAuditEvents(auditList)
+    setHealth(healthData)
   }
 
   async function handleUnlockOperator(e: FormEvent) {
@@ -151,7 +174,9 @@ export default function App() {
     setOperatorKey('')
     setAgents([])
     setTokens([])
+    setPolicies([])
     setAuditEvents([])
+    setAuditVerify(null)
     setStatusBanner('Operator key cleared from memory.')
   }
 
@@ -188,6 +213,7 @@ export default function App() {
         scope: mintScope,
         ttl_seconds: ttlSeconds,
         max_calls: maxCalls,
+        max_delegation_depth: maxDelegationDepth,
       })
       setActiveMinted(minted)
       setCapabilityTokenInput(minted.token)
@@ -195,6 +221,56 @@ export default function App() {
       setStatusBanner(`Minted Ed25519 token ${minted.jti.slice(0, 8)}... for ${minted.agent_id}.`)
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Failed to mint capability token.')
+    }
+  }
+
+  async function handleDelegateChild() {
+    if (!capabilityTokenInput) return
+    setAuthError(null)
+    try {
+      const child = await delegateToken(capabilityTokenInput, {
+        child_agent_id: childAgentId,
+        scope: childScope,
+        ttl_seconds: 120,
+        max_calls: 2,
+        max_delegation_depth: 1,
+      })
+      setActiveMinted(child)
+      setCapabilityTokenInput(child.token)
+      if (operatorKey) await refreshControlPlane(operatorKey)
+      setStatusBanner(
+        `Delegated depth-${child.delegation_depth} child token ${child.jti.slice(0, 8)}... to ${child.agent_id}.`,
+      )
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Delegation failed.')
+    }
+  }
+
+  async function handleActivatePolicy(e: FormEvent) {
+    e.preventDefault()
+    if (!operatorKey) return
+    setAuthError(null)
+    try {
+      const domains = policyDomains
+        .split(',')
+        .map((d) => d.trim().toLowerCase())
+        .filter(Boolean)
+      const created = await upsertPolicy(operatorKey, {
+        version: nextPolicyVer.trim(),
+        description: `Published via console (${domains.join(', ')})`,
+        rules: {
+          send_email: { allowed_domains: domains },
+          issue_refund: { max_amount_cents: policyMaxRefund },
+          delete_record: { allowed_types: ['draft_note', 'temp_export'] },
+          max_token_ttl_seconds: 900,
+          max_delegation_depth_cap: 3,
+          blocked_tools: [],
+        },
+      })
+      await refreshControlPlane(operatorKey)
+      setStatusBanner(`Activated policy ${created.version}. Earlier-version tokens are now stale.`)
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to activate policy.')
     }
   }
 
@@ -236,6 +312,8 @@ export default function App() {
     return `${parts[0]}.${parts[1]}.${flipped}`
   }
 
+  const activePolicy = policies.find((p) => p.is_active)
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur">
@@ -243,20 +321,20 @@ export default function App() {
           <div>
             <div className="flex items-center gap-3">
               <span className="rounded-md bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold tracking-wider text-emerald-300 ring-1 ring-emerald-500/30">
-                AEGISTHRA MVP
+                AEGISTHRA
               </span>
               <h1 className="text-lg font-semibold text-white">
                 Zero-Trust Security Gateway for AI Agents
               </h1>
             </div>
             <p className="mt-1 text-xs text-slate-400">
-              Every Agent. Every Tool. Every Action. Verified via Ed25519 (EdDSA) &amp; DB Binding.
+              Ed25519 (EdDSA) · Authoritative DB Binding · Attenuated Delegation · Tamper-Evident Audit
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs">
             {health ? (
               <span className="rounded-full bg-emerald-500/10 px-3 py-1 text-emerald-300 ring-1 ring-emerald-500/30">
-                Gateway Online · {health.alg} · {health.kid} · {health.policy_version}
+                Gateway Online · {health.alg} · {health.kid} · Policy {health.policy_version}
               </span>
             ) : (
               <span className="rounded-full bg-rose-500/10 px-3 py-1 text-rose-300 ring-1 ring-rose-500/30">
@@ -276,7 +354,7 @@ export default function App() {
                 Operator Control-Plane Session (Dev-Only · In-Memory Only)
               </h2>
               <p className="text-xs text-slate-400">
-                Not bundled or saved to localStorage. Required for registering agents, minting/revoking tokens, and reading audit logs.
+                Not bundled or saved to localStorage. Required for registering agents, policies, minting/revoking tokens, and verifying audit integrity.
               </p>
             </div>
             {!operatorKey ? (
@@ -332,103 +410,158 @@ export default function App() {
         {/* Control Plane Grid */}
         {operatorKey && (
           <div className="grid gap-6 lg:grid-cols-2">
-            {/* Agent Registry */}
-            <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-              <h2 className="text-base font-semibold text-white">1. Agent Identity Registry</h2>
-              <div className="space-y-2">
-                {agents.map((agent) => (
-                  <div
-                    key={agent.id}
-                    className="flex items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-sm font-semibold text-white">{agent.id}</span>
-                        <span
-                          className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                            agent.status === 'active'
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-amber-500/15 text-amber-300'
-                          }`}
-                        >
-                          {agent.status}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-400">{agent.name}</p>
-                      <p className="mt-1 text-[11px] text-slate-400">
-                        Ceiling: <span className="font-mono text-slate-200">{agent.allowed_tools_ceiling.join(', ')}</span>
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const next = agent.status === 'active' ? 'suspended' : 'active'
-                        await toggleAgentStatus(operatorKey, agent.id, next)
-                        await refreshControlPlane(operatorKey)
-                      }}
-                      className="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+            {/* Agent Registry & Declarative Policy */}
+            <div className="space-y-6">
+              <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+                <h2 className="text-base font-semibold text-white">1. Agent Identity Registry</h2>
+                <div className="space-y-2">
+                  {agents.map((agent) => (
+                    <div
+                      key={agent.id}
+                      className="flex items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3"
                     >
-                      {agent.status === 'active' ? 'Suspend' : 'Activate'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <form onSubmit={handleRegisterAgent} className="space-y-3 border-t border-slate-800 pt-4">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Register New Agent
-                </h3>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    value={newAgentId}
-                    onChange={(e) => setNewAgentId(e.target.value)}
-                    placeholder="agent-id (lowercase)"
-                    required
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
-                  />
-                  <input
-                    value={newAgentName}
-                    onChange={(e) => setNewAgentName(e.target.value)}
-                    placeholder="Display Name"
-                    required
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
-                  />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {ALL_TOOLS.map((tool) => {
-                    const checked = newAgentCeiling.includes(tool)
-                    return (
-                      <label
-                        key={tool}
-                        className="flex cursor-pointer items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-sm font-semibold text-white">{agent.id}</span>
+                          <span
+                            className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                              agent.status === 'active'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-amber-500/15 text-amber-300'
+                            }`}
+                          >
+                            {agent.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400">{agent.name}</p>
+                        <p className="mt-1 text-[11px] text-slate-400">
+                          Ceiling:{' '}
+                          <span className="font-mono text-slate-200">
+                            {agent.allowed_tools_ceiling.join(', ')}
+                          </span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next = agent.status === 'active' ? 'suspended' : 'active'
+                          await toggleAgentStatus(operatorKey, agent.id, next)
+                          await refreshControlPlane(operatorKey)
+                        }}
+                        className="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setNewAgentCeiling((prev) =>
-                              checked ? prev.filter((t) => t !== tool) : [...prev, tool],
-                            )
-                          }
-                        />
-                        <span className="font-mono">{tool}</span>
-                      </label>
-                    )
-                  })}
+                        {agent.status === 'active' ? 'Suspend' : 'Activate'}
+                      </button>
+                    </div>
+                  ))}
                 </div>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
-                >
-                  Register Agent
-                </button>
-              </form>
-            </section>
 
-            {/* Token Minting */}
+                <form onSubmit={handleRegisterAgent} className="space-y-3 border-t border-slate-800 pt-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Register New Agent
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      value={newAgentId}
+                      onChange={(e) => setNewAgentId(e.target.value)}
+                      placeholder="agent-id (lowercase)"
+                      required
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                    />
+                    <input
+                      value={newAgentName}
+                      onChange={(e) => setNewAgentName(e.target.value)}
+                      placeholder="Display Name"
+                      required
+                      className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {ALL_TOOLS.map((tool) => {
+                      const checked = newAgentCeiling.includes(tool)
+                      return (
+                        <label
+                          key={tool}
+                          className="flex cursor-pointer items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setNewAgentCeiling((prev) =>
+                                checked ? prev.filter((t) => t !== tool) : [...prev, tool],
+                              )
+                            }
+                          />
+                          <span className="font-mono">{tool}</span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+                  >
+                    Register Agent
+                  </button>
+                </form>
+              </section>
+
+              {/* Declarative Policy Versioning */}
+              <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-white">Declarative Policy Engine</h2>
+                  {activePolicy && (
+                    <span className="rounded bg-sky-500/15 px-2 py-0.5 font-mono text-xs text-sky-300">
+                      Active: {activePolicy.version}
+                    </span>
+                  )}
+                </div>
+                {activePolicy && (
+                  <pre className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-[11px] text-slate-300 overflow-x-auto">
+                    {JSON.stringify(activePolicy.rules_json, null, 2)}
+                  </pre>
+                )}
+                <form onSubmit={handleActivatePolicy} className="grid grid-cols-3 gap-2 pt-1">
+                  <div>
+                    <label className="text-[11px] text-slate-400">New Version</label>
+                    <input
+                      value={nextPolicyVer}
+                      onChange={(e) => setNextPolicyVer(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-400">Email Domains</label>
+                    <input
+                      value={policyDomains}
+                      onChange={(e) => setPolicyDomains(e.target.value)}
+                      className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-400">Max Refund (¢)</label>
+                    <input
+                      type="number"
+                      value={policyMaxRefund}
+                      onChange={(e) => setPolicyMaxRefund(Number(e.target.value))}
+                      className="mt-1 w-full rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="col-span-3 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+                  >
+                    Publish &amp; Activate Policy Version
+                  </button>
+                </form>
+              </section>
+            </div>
+
+            {/* Token Minting & Child Delegation */}
             <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
               <h2 className="text-base font-semibold text-white">
-                2. Mint Task-Bound Ed25519 Capability Token
+                2. Mint &amp; Delegate Ed25519 Capability Tokens
               </h2>
               <form onSubmit={handleMintToken} className="space-y-3">
                 <div className="grid grid-cols-2 gap-2">
@@ -488,9 +621,9 @@ export default function App() {
                     })}
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="text-[11px] text-slate-400">TTL (seconds)</label>
+                    <label className="text-[11px] text-slate-400">TTL (sec)</label>
                     <input
                       type="number"
                       min={5}
@@ -511,6 +644,17 @@ export default function App() {
                       className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
                     />
                   </div>
+                  <div>
+                    <label className="text-[11px] text-slate-400">Max Delegation Depth</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3}
+                      value={maxDelegationDepth}
+                      onChange={(e) => setMaxDelegationDepth(Number(e.target.value))}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                    />
+                  </div>
                 </div>
                 <button
                   type="submit"
@@ -520,11 +664,61 @@ export default function App() {
                 </button>
               </form>
 
+              {/* Child Delegation Box */}
+              <div className="border-t border-slate-800 pt-3 space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Delegate Attenuated Child Token (From Active JWT)
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={childAgentId}
+                    onChange={(e) => setChildAgentId(e.target.value)}
+                    className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.id}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!capabilityTokenInput}
+                    onClick={handleDelegateChild}
+                    className="rounded bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                  >
+                    Delegate Child Token
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {ALL_TOOLS.map((tool) => {
+                    const checked = childScope.includes(tool)
+                    return (
+                      <label
+                        key={tool}
+                        className="flex cursor-pointer items-center gap-1 rounded border border-slate-800 bg-slate-950 px-2 py-0.5 text-[11px]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setChildScope((prev) =>
+                              checked ? prev.filter((t) => t !== tool) : [...prev, tool],
+                            )
+                          }
+                        />
+                        <span className="font-mono">{tool}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </div>
+
               {activeMinted && (
                 <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs space-y-1">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-emerald-300">
-                      Active Token: {activeMinted.jti.slice(0, 12)}...
+                      Active Token: {activeMinted.jti.slice(0, 12)}... (depth {activeMinted.delegation_depth}/{activeMinted.max_delegation_depth})
                     </span>
                     <button
                       type="button"
@@ -539,7 +733,7 @@ export default function App() {
                     </button>
                   </div>
                   <p className="font-mono text-[11px] text-slate-300 break-all">
-                    scope=[{activeMinted.scope.join(', ')}] · max_calls={activeMinted.max_calls}
+                    scope=[{activeMinted.scope.join(', ')}] · max_calls={activeMinted.max_calls} · policy={activeMinted.policy_version}
                   </p>
                 </div>
               )}
@@ -550,13 +744,13 @@ export default function App() {
                     Recent Issued Tokens
                   </h3>
                   <div className="max-h-32 overflow-y-auto space-y-1.5">
-                    {tokens.slice(0, 5).map((t) => (
+                    {tokens.slice(0, 6).map((t) => (
                       <div
                         key={t.jti}
                         className="flex items-center justify-between rounded bg-slate-950 px-2.5 py-1.5 text-[11px]"
                       >
                         <span className="font-mono text-slate-300">
-                          {t.agent_id} · {t.jti.slice(0, 8)} · uses {t.uses_count}/{t.max_calls}
+                          {t.agent_id} · d{t.delegation_depth} · {t.jti.slice(0, 8)} · uses {t.uses_count}/{t.max_calls}
                         </span>
                         {t.revoked_at ? (
                           <span className="text-rose-400">REVOKED</span>
@@ -735,17 +929,41 @@ export default function App() {
           </div>
         </section>
 
-        {/* Durable Audit Log */}
+        {/* Tamper-Evident Durable Audit Log */}
         <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-white">4. Security Audit Log (Redacted)</h2>
+              <h2 className="text-base font-semibold text-white">
+                4. Tamper-Evident Security Audit Log (SHA-256 Chain + Ed25519 Checkpoints)
+              </h2>
               <p className="text-xs text-slate-400">
-                Every ALLOW and DENY decision is durably persisted without raw capability JWTs or secrets.
+                Canonical hash-chained ALLOW/DENY records without raw capability JWTs or secrets.
               </p>
             </div>
             {operatorKey && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const cp = await signAuditCheckpoint(operatorKey)
+                    setStatusBanner(`Signed Ed25519 checkpoint #${cp.id} up to seq #${cp.up_to_seq}.`)
+                    const res = await verifyAuditChain(operatorKey)
+                    setAuditVerify(res)
+                  }}
+                  className="rounded border border-emerald-500/40 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/10"
+                >
+                  Sign Checkpoint
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await verifyAuditChain(operatorKey)
+                    setAuditVerify(res)
+                  }}
+                  className="rounded border border-sky-500/40 px-3 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/10"
+                >
+                  Verify Hash Chain
+                </button>
                 {(['ALL', 'ALLOW', 'DENY'] as const).map((f) => (
                   <button
                     key={f}
@@ -767,9 +985,28 @@ export default function App() {
             )}
           </div>
 
+          {auditVerify && (
+            <div
+              className={`rounded-lg px-3 py-2 text-xs ring-1 ${
+                auditVerify.valid
+                  ? 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/30'
+                  : 'bg-rose-500/10 text-rose-300 ring-rose-500/30'
+              }`}
+            >
+              <span className="font-semibold">
+                {auditVerify.valid ? 'INTEGRITY VERIFIED' : 'TAMPER DETECTED'}
+              </span>{' '}
+              · {auditVerify.total_events} events · {auditVerify.verified_checkpoints} verified checkpoints ·{' '}
+              <span className="text-slate-300">{auditVerify.tamper_model}</span>
+              {auditVerify.errors.length > 0 && (
+                <div className="mt-1 font-mono text-[11px]">{auditVerify.errors.join(' | ')}</div>
+              )}
+            </div>
+          )}
+
           {!operatorKey ? (
             <p className="text-xs text-slate-400">
-              Unlock the operator control plane above to inspect audit events.
+              Unlock the operator control plane above to inspect and verify audit events.
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -782,7 +1019,7 @@ export default function App() {
                     <th className="py-2 pr-3">Reason</th>
                     <th className="py-2 pr-3">Agent</th>
                     <th className="py-2 pr-3">Tool</th>
-                    <th className="py-2 pr-3">Request ID</th>
+                    <th className="py-2 pr-3">Entry Hash</th>
                     <th className="py-2">Detail</th>
                   </tr>
                 </thead>
@@ -805,7 +1042,9 @@ export default function App() {
                       <td className="py-2 pr-3 font-mono text-slate-200">{ev.reason_code}</td>
                       <td className="py-2 pr-3 font-mono text-slate-300">{ev.agent_id ?? '—'}</td>
                       <td className="py-2 pr-3 font-mono text-slate-200">{ev.tool_name}</td>
-                      <td className="py-2 pr-3 font-mono text-slate-400">{ev.request_id ?? '—'}</td>
+                      <td className="py-2 pr-3 font-mono text-slate-400">
+                        {ev.entry_hash ? `${ev.entry_hash.slice(0, 10)}…` : '—'}
+                      </td>
                       <td className="py-2 text-slate-300">{ev.reason_detail}</td>
                     </tr>
                   ))}

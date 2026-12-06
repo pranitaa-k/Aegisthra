@@ -6,27 +6,40 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 
+from app.audit import create_signed_checkpoint, verify_audit_integrity
 from app.config import Settings, get_settings
 from app.db import Base, build_engine, build_session_factory, get_db_dependency
-from app.db_models import Agent, AuditEvent, IssuedToken
+from app.db_models import Agent, AuditCheckpoint, AuditEvent, IssuedToken, Policy
 from app.gateway import execute_gateway_request
 from app.schemas import (
     ALLOWED_TOOLS,
     AgentCreateRequest,
     AgentResponse,
     AgentStatusUpdateRequest,
+    AuditCheckpointResponse,
     AuditEventResponse,
+    AuditVerifyResponse,
     GatewayExecuteRequest,
     GatewayExecuteResponse,
+    PolicyResponse,
+    PolicyUpsertRequest,
+    TokenDelegateRequest,
     TokenMintRequest,
     TokenMintResponse,
     TokenRevokeRequest,
     TokenSummaryResponse,
 )
-from app.seed import seed_demo_data
 from app.security.keys import build_key_registry
 from app.security.operator_auth import require_operator
-from app.security.tokens import TokenValidationError, mint_capability_token, revoke_token
+from app.security.policy import get_active_policy, upsert_and_activate_policy
+from app.security.tokens import (
+    TokenValidationError,
+    delegate_capability_token,
+    mint_capability_token,
+    revoke_token,
+    verify_capability_jwt,
+)
+from app.seed import seed_demo_data
 
 
 def create_app(custom_settings: Settings | None = None, *, init_schema: bool = False) -> FastAPI:
@@ -54,7 +67,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
 
     app = FastAPI(
         title="Aegisthra Zero-Trust AI Agent Gateway",
-        version="0.1.0-slice1",
+        version="0.2.0-slice2",
         lifespan=lifespan,
     )
 
@@ -62,7 +75,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Capability-Token"],
     )
 
@@ -74,10 +87,11 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     @app.get("/health")
     def health(db: Session = Depends(get_db)) -> dict[str, str]:
         db.execute(text("SELECT 1"))
+        active = get_active_policy(db, settings.aegisthra_policy_version)
         return {
             "status": "ok",
             "db": "connected",
-            "policy_version": settings.aegisthra_policy_version,
+            "policy_version": active.version,
             "alg": "EdDSA",
             "kid": key_registry.active_kid,
         }
@@ -132,6 +146,21 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
         db.refresh(agent)
         return agent
 
+    @app.get("/api/policies", response_model=list[PolicyResponse])
+    def list_policies(
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> list[Policy]:
+        return list(db.execute(select(Policy).order_by(desc(Policy.created_at))).scalars().all())
+
+    @app.put("/api/policies", response_model=PolicyResponse)
+    def upsert_policy(
+        req: PolicyUpsertRequest,
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> Policy:
+        return upsert_and_activate_policy(db, req)
+
     @app.post("/api/tokens/mint", response_model=TokenMintResponse, status_code=status.HTTP_201_CREATED)
     def mint_token(
         req: TokenMintRequest,
@@ -141,6 +170,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
         agent = db.get(Agent, req.agent_id)
         if agent is None:
             raise HTTPException(status_code=404, detail=f"Agent '{req.agent_id}' not found.")
+        active_policy = get_active_policy(db, settings.aegisthra_policy_version)
         try:
             encoded_jwt, token_row = mint_capability_token(
                 db=db,
@@ -148,6 +178,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
                 req=req,
                 key_registry=key_registry,
                 settings=settings,
+                active_policy=active_policy,
             )
         except TokenValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -157,12 +188,56 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
             jti=token_row.jti,
             kid=token_row.kid,
             agent_id=token_row.agent_id,
+            parent_jti=token_row.parent_jti,
             task_id=token_row.task_id,
             scope=token_row.scope,
             constraints=token_row.constraints,
             policy_version=token_row.policy_version,
             max_calls=token_row.max_calls,
+            delegation_depth=token_row.delegation_depth,
+            max_delegation_depth=token_row.max_delegation_depth,
             expires_at_epoch=token_row.expires_at_epoch,
+        )
+
+    @app.post("/api/tokens/delegate", response_model=TokenMintResponse, status_code=status.HTTP_201_CREATED)
+    def delegate_token(
+        req: TokenDelegateRequest,
+        x_capability_token: str | None = Header(default=None, alias="X-Capability-Token"),
+        db: Session = Depends(get_db),
+    ) -> TokenMintResponse:
+        if not x_capability_token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="X-Capability-Token header is required for delegation.",
+            )
+        active_policy = get_active_policy(db, settings.aegisthra_policy_version)
+        try:
+            parent_claims = verify_capability_jwt(x_capability_token, key_registry, settings)
+            encoded_jwt, child_row = delegate_capability_token(
+                db=db,
+                parent_claims=parent_claims,
+                req=req,
+                key_registry=key_registry,
+                settings=settings,
+                active_policy=active_policy,
+            )
+        except TokenValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+        return TokenMintResponse(
+            token=encoded_jwt,
+            jti=child_row.jti,
+            kid=child_row.kid,
+            agent_id=child_row.agent_id,
+            parent_jti=child_row.parent_jti,
+            task_id=child_row.task_id,
+            scope=child_row.scope,
+            constraints=child_row.constraints,
+            policy_version=child_row.policy_version,
+            max_calls=child_row.max_calls,
+            delegation_depth=child_row.delegation_depth,
+            max_delegation_depth=child_row.max_delegation_depth,
+            expires_at_epoch=child_row.expires_at_epoch,
         )
 
     @app.get("/api/tokens", response_model=list[TokenSummaryResponse])
@@ -211,6 +286,30 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
             stmt = stmt.where(AuditEvent.decision == decision)
         stmt = stmt.limit(limit)
         return list(db.execute(stmt).scalars().all())
+
+    @app.post("/api/audit/checkpoint", response_model=AuditCheckpointResponse, status_code=status.HTTP_201_CREATED)
+    def sign_audit_checkpoint(
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> AuditCheckpoint:
+        cp = create_signed_checkpoint(db, key_registry)
+        if cp is None:
+            raise HTTPException(status_code=400, detail="No audit events available to checkpoint.")
+        return cp
+
+    @app.get("/api/audit/checkpoints", response_model=list[AuditCheckpointResponse])
+    def list_checkpoints(
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> list[AuditCheckpoint]:
+        return list(db.execute(select(AuditCheckpoint).order_by(desc(AuditCheckpoint.id))).scalars().all())
+
+    @app.get("/api/audit/verify", response_model=AuditVerifyResponse)
+    def verify_audit(
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> dict:
+        return verify_audit_integrity(db, key_registry)
 
     return app
 

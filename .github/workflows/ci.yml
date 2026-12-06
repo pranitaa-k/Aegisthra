@@ -1,4 +1,4 @@
-name: Aegisthra CI (Slice 1)
+name: Aegisthra CI
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  backend-security-tests:
+  backend-sqlite-tests:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -25,12 +25,54 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify Alembic migration upgrade
+      - name: Verify Alembic migration upgrade (SQLite)
         env:
           AEGISTHRA_DATABASE_URL: sqlite:///./ci_alembic_check.db
         run: alembic upgrade head
 
-      - name: Run Pytest security suite
+      - name: Run Pytest security suite (SQLite)
+        run: pytest -v
+
+  backend-postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: aegisthra
+          POSTGRES_PASSWORD: aegisthra_ci_pass
+          POSTGRES_DB: aegisthra_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify Alembic migration upgrade (PostgreSQL)
+        env:
+          AEGISTHRA_DATABASE_URL: postgresql+psycopg://aegisthra:aegisthra_ci_pass@localhost:5432/aegisthra_test
+        run: alembic upgrade head
+
+      - name: Run Pytest security & concurrency suite (PostgreSQL)
+        env:
+          AEGISTHRA_TEST_POSTGRES_URL: postgresql+psycopg://aegisthra:aegisthra_ci_pass@localhost:5432/aegisthra_test
         run: pytest -v
 
   frontend-build:
