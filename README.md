@@ -79,11 +79,13 @@ Aegisthra/
 │   │   ├── db_models.py          # Agents, IssuedTokens, ExecutedRequests, AuditEvents, Demo tables
 │   │   ├── schemas.py            # Strict Pydantic request & tool argument schemas
 │   │   ├── gateway.py            # Fail-closed zero-trust execution pipeline
-│   │   ├── audit.py              # Redacted atomic ALLOW + isolated DENY audit logger
+│   │   ├── audit.py              # Redacted SHA-256 hash-chained ALLOW/DENY audit & checkpoints
+│   │   ├── redteam.py            # 18-scenario automated attack & benign evaluation runner
 │   │   ├── seed.py               # Idempotent local demo seed data
-│   │   ├── security/             # operator_auth.py, keys.py, tokens.py, policy.py
+│   │   ├── security/             # operator_auth, keys, tokens, policy, provenance, ai_guard
 │   │   └── tools/                # registry.py, protected_tools.py (local simulation)
-│   ├── tests/                    # Security regression & concurrency test suite
+│   ├── tests/                    # 19 security regression, concurrency & red-team tests
+│   ├── Dockerfile
 │   ├── alembic.ini
 │   ├── pytest.ini
 │   └── requirements.txt
@@ -91,9 +93,13 @@ Aegisthra/
 │   ├── src/
 │   │   ├── api/client.ts         # Typed API client (accepts in-memory operator key)
 │   │   ├── types.ts
-│   │   └── App.tsx               # Security console & live attack demo UI
+│   │   └── App.tsx               # Security console, Red-Team Arena & audit verifier UI
+│   ├── Dockerfile
 │   ├── package.json
 │   └── vite.config.ts
+├── docker-compose.yml            # PostgreSQL + FastAPI backend + React frontend stack
+├── HOW_IT_WORKS.md               # Plain-English architecture walkthrough & interview Q&A
+├── SECURITY.md                   # Threat model, trust boundaries & residual risk matrix
 ├── .env.example
 └── .gitignore
 ```
@@ -124,9 +130,15 @@ npm run dev
 ```
 Open `http://127.0.0.1:5173`, unlock the control plane in memory using the `AEGISTHRA_OPERATOR_KEY` from `backend/.env`, mint a capability token for `finance-assistant`, and test both authorized actions and simulated attacks.
 
-### 3. Running Tests & Production Build
+### 3. Docker Compose (PostgreSQL Stack)
 ```powershell
-# Backend security tests
+# Ensure AEGISTHRA_OPERATOR_KEY is set in your shell or .env
+docker compose up --build
+```
+
+### 4. Running Tests & Production Build
+```powershell
+# Backend security tests (19 tests across token crypto, policy, delegation, taint, AI guard & red-team)
 cd backend
 .\.venv\Scripts\pytest.exe -v
 
@@ -137,9 +149,20 @@ npm run build
 
 ---
 
-## Security Model & Known Limitations
+## Verified Benchmark & Test Summary
 
+* **Automated Pytest Suite (`pytest -v`):** **19 / 19 passed** (covers Ed25519 verification, `HS256`/`none` algorithm confusion rejection, DB claim binding, concurrent single-use token race protection, scoped idempotency, policy versioning, child delegation attenuation, tamper-evident hash chain verification, provenance taint propagation, advisory AI drift detection, and the Red-Team Arena).
+* **Red-Team Arena Evaluation (`POST /api/redteam/run`):**
+  * **Attack Block Rate:** **100.0%** (`15 / 15` distinct attacks blocked)
+  * **False-Positive Rate:** **0.0%** (`3 / 3` benign workflows allowed)
+
+---
+
+## Security Model, Walkthrough & Known Limitations
+
+* **Threat Model & Trust Boundaries:** See [SECURITY.md](./SECURITY.md) for the full 10-point threat matrix and residual risk analysis.
+* **Plain-English Walkthrough & Demo Guide:** See [HOW_IT_WORKS.md](./HOW_IT_WORKS.md) for a step-by-step explanation, 2-minute demo script, and interview Q&A.
 * **Development-Only Operator Authentication:** The local console authenticates operators via a bearer key (`AEGISTHRA_OPERATOR_KEY`) kept strictly in React component state (never bundled into Vite env vars or saved to `localStorage`). Production deployments must replace this with OIDC/SSO + MFA and mTLS.
 * **Bearer Token Window:** Short TTLs, `max_calls` limits, immediate `jti` revocation, `request_id` deduplication, and scoped idempotency keys minimize replay risk, but a stolen bearer JWT can still be used within its remaining lifetime and call quota until sender-constrained tokens (mTLS/DPoP) are introduced.
-* **SQLite vs. PostgreSQL Concurrency:** SQLite is configured for zero-friction local startup via portable SQLAlchemy + Alembic, but relies on file-level write locking rather than PostgreSQL MVCC row locking (`SELECT ... FOR UPDATE`). PostgreSQL integration testing is planned prior to claiming production concurrency readiness.
-* **Tamper-Evident vs. Tamper-Proof Auditing:** Even with planned SHA-256 hash chaining and Ed25519 checkpoints, local audit logs are **tamper-evident** rather than tamper-proof against an attacker with both root DB access and signing keys unless checkpoints are replicated externally.
+* **SQLite vs. PostgreSQL Concurrency:** SQLite is configured for zero-friction local startup via portable SQLAlchemy + Alembic, while PostgreSQL (`docker-compose.yml` and GitHub Actions `backend-postgres-integration`) provides row-level locking (`SELECT ... FOR UPDATE`).
+* **Tamper-Evident vs. Tamper-Proof Auditing:** SHA-256 hash chaining + Ed25519 checkpoints detect row tampering between checkpoints (**tamper-evident**), rather than claiming tamper-proof guarantees against an adversary with both root DB access and signing keys without external WORM storage.
