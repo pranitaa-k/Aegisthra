@@ -1,0 +1,356 @@
+import time
+from typing import Any
+
+from fastapi.responses import JSONResponse
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.audit import record_deny_audit_isolated, stage_allow_audit_in_txn
+from app.config import Settings
+from app.db_models import Agent, ExecutedRequest, IssuedToken
+from app.schemas import GatewayExecuteRequest, GatewayExecuteResponse
+from app.security.keys import KeyRegistry
+from app.security.policy import PolicyViolationError, validate_policy_and_arguments
+from app.security.tokens import TokenValidationError, verify_capability_jwt
+from app.tools.protected_tools import ToolExecutionError, execute_protected_tool
+
+
+def _deny_response(
+    session_factory: sessionmaker[Session],
+    *,
+    status_code: int,
+    agent_id: str | None,
+    jti: str | None,
+    task_id: str | None,
+    request_id: str | None,
+    tool_name: str,
+    raw_args: dict[str, Any],
+    reason_code: str,
+    reason_detail: str,
+    layer: str,
+    policy_version: str,
+) -> JSONResponse:
+    audit_seq = record_deny_audit_isolated(
+        session_factory,
+        agent_id=agent_id,
+        jti=jti,
+        task_id=task_id,
+        request_id=request_id,
+        tool_name=tool_name,
+        raw_args=raw_args,
+        reason_code=reason_code,
+        reason_detail=reason_detail,
+        layer=layer,
+        policy_version=policy_version,
+    )
+    payload = GatewayExecuteResponse(
+        decision="DENY",
+        reason_code=reason_code,
+        reason_detail=reason_detail,
+        layer=layer,
+        audit_seq=audit_seq,
+        result=None,
+    )
+    return JSONResponse(status_code=status_code, content=payload.model_dump())
+
+
+def execute_gateway_request(
+    *,
+    req: GatewayExecuteRequest,
+    raw_token: str | None,
+    session_factory: sessionmaker[Session],
+    key_registry: KeyRegistry,
+    settings: Settings,
+) -> JSONResponse:
+    """
+    Fail-closed zero-trust gateway pipeline.
+
+    1. Verify Ed25519 (EdDSA) JWT signature and claims.
+    2. Bind verified JWT claims to authoritative `issued_tokens` and `agents` DB state.
+    3. Enforce atomic `max_calls`, `request_id` deduplication, and scoped idempotency.
+    4. Enforce deterministic scope, agent ceiling, and strict tool argument validation.
+    5. Execute local protected tool and stage ALLOW audit inside the same DB transaction.
+       On any denial/error, rollback execution txn and durably persist DENY in isolated audit txn.
+    """
+    policy_ver = settings.aegisthra_policy_version
+
+    if not raw_token:
+        return _deny_response(
+            session_factory,
+            status_code=401,
+            agent_id=None,
+            jti=None,
+            task_id=None,
+            request_id=req.request_id,
+            tool_name=req.tool_name,
+            raw_args=req.arguments,
+            reason_code="TOKEN_MISSING",
+            reason_detail="X-Capability-Token header is required.",
+            layer="TOKEN",
+            policy_version=policy_ver,
+        )
+
+    try:
+        claims = verify_capability_jwt(raw_token, key_registry, settings)
+    except TokenValidationError as exc:
+        return _deny_response(
+            session_factory,
+            status_code=exc.status_code,
+            agent_id=None,
+            jti=None,
+            task_id=None,
+            request_id=req.request_id,
+            tool_name=req.tool_name,
+            raw_args=req.arguments,
+            reason_code=exc.reason_code,
+            reason_detail=exc.detail,
+            layer="TOKEN",
+            policy_version=policy_ver,
+        )
+
+    claim_agent_id = str(claims["sub"])
+    claim_jti = str(claims["jti"])
+    claim_task_id = str(claims["task_id"])
+
+    exec_db: Session = session_factory()
+    try:
+        token_stmt = select(IssuedToken).where(IssuedToken.jti == claim_jti).with_for_update()
+        token_row = exec_db.execute(token_stmt).scalar_one_or_none()
+        if token_row is None:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=401,
+                agent_id=claim_agent_id,
+                jti=claim_jti,
+                task_id=claim_task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code="TOKEN_UNKNOWN",
+                reason_detail="Token JTI is not recognized by the control plane.",
+                layer="TOKEN_DB",
+                policy_version=policy_ver,
+            )
+
+        agent = exec_db.get(Agent, token_row.agent_id)
+        if agent is None or agent.status != "active":
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=403,
+                agent_id=claim_agent_id,
+                jti=claim_jti,
+                task_id=claim_task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code="AGENT_SUSPENDED",
+                reason_detail="Agent is missing or suspended in registry.",
+                layer="TOKEN_DB",
+                policy_version=policy_ver,
+            )
+
+        now = int(time.time())
+        if token_row.revoked_at is not None:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=401,
+                agent_id=agent.id,
+                jti=token_row.jti,
+                task_id=token_row.task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code="TOKEN_REVOKED",
+                reason_detail=f"Token was revoked: {token_row.revoked_reason or 'revoked'}.",
+                layer="TOKEN_DB",
+                policy_version=policy_ver,
+            )
+
+        if token_row.expires_at_epoch <= now:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=401,
+                agent_id=agent.id,
+                jti=token_row.jti,
+                task_id=token_row.task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code="TOKEN_EXPIRED",
+                reason_detail="Authoritative token record has expired.",
+                layer="TOKEN_DB",
+                policy_version=policy_ver,
+            )
+
+        # Bind every JWT claim against authoritative DB state
+        claims_match = (
+            token_row.agent_id == claim_agent_id
+            and token_row.task_id == claim_task_id
+            and set(token_row.scope or []) == set(claims.get("scope") or [])
+            and (token_row.constraints or {}) == (claims.get("constraints") or {})
+            and int(token_row.expires_at_epoch) == int(claims["exp"])
+            and token_row.policy_version == claims.get("policy_version") == policy_ver
+        )
+        if not claims_match:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=403,
+                agent_id=token_row.agent_id,
+                jti=token_row.jti,
+                task_id=token_row.task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code="TOKEN_DB_MISMATCH",
+                reason_detail="Token claims do not match authoritative database record or policy version.",
+                layer="TOKEN_DB",
+                policy_version=policy_ver,
+            )
+
+        raw_idem = req.arguments.get("idempotency_key")
+        idem_key = raw_idem.strip() if isinstance(raw_idem, str) and raw_idem.strip() else None
+
+        exec_db.add(
+            ExecutedRequest(
+                jti=token_row.jti,
+                agent_id=agent.id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                idempotency_key=idem_key,
+            )
+        )
+        try:
+            exec_db.flush()
+        except IntegrityError:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=409,
+                agent_id=agent.id,
+                jti=token_row.jti,
+                task_id=token_row.task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code="REPLAY_DETECTED",
+                reason_detail="Duplicate request_id or scoped idempotency_key detected.",
+                layer="REPLAY",
+                policy_version=policy_ver,
+            )
+
+        inc_res = exec_db.execute(
+            update(IssuedToken)
+            .where(
+                IssuedToken.jti == token_row.jti,
+                IssuedToken.revoked_at.is_(None),
+                IssuedToken.uses_count < IssuedToken.max_calls,
+            )
+            .values(uses_count=IssuedToken.uses_count + 1)
+        )
+        if inc_res.rowcount != 1:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=403,
+                agent_id=agent.id,
+                jti=token_row.jti,
+                task_id=token_row.task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code="CALL_LIMIT_EXCEEDED",
+                reason_detail="Capability token has reached its maximum allowed calls.",
+                layer="REPLAY",
+                policy_version=policy_ver,
+            )
+
+        try:
+            validated_args = validate_policy_and_arguments(
+                tool_name=req.tool_name,
+                raw_arguments=req.arguments,
+                token_scope=token_row.scope,
+                agent_ceiling=agent.allowed_tools_ceiling,
+                token_constraints=token_row.constraints,
+            )
+        except PolicyViolationError as exc:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=403,
+                agent_id=agent.id,
+                jti=token_row.jti,
+                task_id=token_row.task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code=exc.reason_code,
+                reason_detail=exc.detail,
+                layer=exc.layer,
+                policy_version=policy_ver,
+            )
+
+        try:
+            tool_result = execute_protected_tool(exec_db, agent.id, req.tool_name, validated_args)
+        except ToolExecutionError as exc:
+            exec_db.rollback()
+            return _deny_response(
+                session_factory,
+                status_code=400,
+                agent_id=agent.id,
+                jti=token_row.jti,
+                task_id=token_row.task_id,
+                request_id=req.request_id,
+                tool_name=req.tool_name,
+                raw_args=req.arguments,
+                reason_code=exc.reason_code,
+                reason_detail=exc.detail,
+                layer="TOOL",
+                policy_version=policy_ver,
+            )
+
+        audit_row = stage_allow_audit_in_txn(
+            exec_db,
+            agent_id=agent.id,
+            jti=token_row.jti,
+            task_id=token_row.task_id,
+            request_id=req.request_id,
+            tool_name=req.tool_name,
+            raw_args=req.arguments,
+            policy_version=policy_ver,
+        )
+        exec_db.commit()
+
+        payload = GatewayExecuteResponse(
+            decision="ALLOW",
+            reason_code="AUTHORIZED",
+            reason_detail="Request verified and executed via Aegisthra gateway.",
+            layer="GATEWAY",
+            audit_seq=audit_row.seq,
+            result=tool_result,
+        )
+        return JSONResponse(status_code=200, content=payload.model_dump())
+
+    except Exception as exc:
+        exec_db.rollback()
+        return _deny_response(
+            session_factory,
+            status_code=500,
+            agent_id=claim_agent_id,
+            jti=claim_jti,
+            task_id=claim_task_id,
+            request_id=req.request_id,
+            tool_name=req.tool_name,
+            raw_args=req.arguments,
+            reason_code="GATEWAY_INTERNAL_ERROR",
+            reason_detail=f"Fail-closed gateway error: {type(exc).__name__}",
+            layer="GATEWAY",
+            policy_version=policy_ver,
+        )
+    finally:
+        exec_db.close()
