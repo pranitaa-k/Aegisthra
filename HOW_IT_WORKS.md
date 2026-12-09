@@ -26,12 +26,15 @@ Inside [gateway.py](file:///c:/Users/PRANITA/Aegisthra/backend/app/gateway.py), 
 
 ## 3. Two-Minute Live Demo Script
 
-1. Open `http://127.0.0.1:5173` and unlock the **Operator Control-Plane Session** with your key from `backend/.env`.
-2. Click **`Run All 18 Security Scenarios`** in the **Red-Team Security Arena**:
-   - Point out **100% Attack Block Rate (15/15 blocked)** and **0% False-Positive Rate (3/3 normal tasks allowed)**, with plain-English stories for prompt injection, SQLi, path traversal, delegation escalation, algorithm confusion, and replay.
-3. Scroll to **Section 2 & 3** to show a live manual flow:
-   - Mint a read-only token for `finance-assistant` → click **Demo: Read Invoice (ALLOW)** → click **Attack: Unauthorized Refund (DENY)** → click **Attack: Tampered Signature (DENY)** → click **Attack: Replay Last Request ID (DENY)**.
-4. Scroll to **Section 4 (Audit Log)** and click **Sign Checkpoint** → **Verify Hash Chain** to show `INTEGRITY VERIFIED` via SHA-256 chaining and Ed25519 checkpoint signatures.
+1. Run `.\run_local.ps1` and open `http://127.0.0.1:5173` to view the **Landing Page**.
+2. Click **Sign In** (with your `AEGISTHRA_OPERATOR_KEY` from `backend/.env` stored in an `HttpOnly` session cookie) or click **Demo Sandbox** for a rate-limited read-only session.
+3. On **Dashboard**, check live gateway/AI status and click **Launch Playground** (or use the top navbar to jump to any module).
+4. In **Playground**:
+   - Submit a prompt (e.g., reading an invoice vs. attaching untrusted text attempting a refund or external email) to see the proposed tool call, gateway `ALLOW` / `DENY` decision, blocking layer, and audit sequence number.
+5. In **Passes** & **Policies**:
+   - Inspect active guardrail limits, mint a temporary scoped pass, delegate a narrower child pass, or revoke an active pass immediately.
+6. In **Red-Team & Audit**:
+   - Click **Run All 18 Checks** to run the automated Red-Team suite (**15 attack scenarios blocked, 3 benign controls allowed**), and click **Sign Checkpoint** → **Verify Chain** to verify the SHA-256 hash chain and Ed25519 checkpoint signatures.
 
 ---
 

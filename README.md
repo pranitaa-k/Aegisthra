@@ -46,14 +46,16 @@ flowchart LR
 
 ---
 
-## Security Console Modules
+## Platform Interface & Modules
 
-1. **Overview** — System security posture, active policy status, agent counts, decision metrics, and audit integrity verification.
-2. **Agent Playground** — Interactive workbench to run natural-language prompts through the orchestrator and gateway, inspect per-step enforcement decisions, review run history, and manage sandbox test records.
-3. **Agent Registry** — Register AI agents, define hard maximum tool ceilings, and pause or activate agents.
-4. **Policies & Guardrails** — Inspect active security rules and publish new versioned policy revisions.
-5. **Access Passes** — Mint short-lived capability tokens, delegate narrower child passes, and revoke passes immediately.
-6. **Red-Team & Audit Trail** — Inspect hash-chained audit records, verify chain integrity, execute the built-in adversarial test suite, and test raw gateway requests.
+Aegisthra pairs a public **Landing Page** (interactive gateway preview and architecture walkthrough) with a top-navigated workspace secured by `HttpOnly` session cookies (**Operator** sign-in or an optional rate-limited 1-click **Demo Sandbox**):
+
+1. **Dashboard** — Workspace Control Center with a 3-step onboarding guide, clickable posture metrics, direct module shortcuts, recent task activity, and quick audit chain verification.
+2. **Playground** — Interactive workbench to run natural-language prompts through the orchestrator and gateway, inspect per-step enforcement decisions, test untrusted-document tainting, and manage sandbox test records.
+3. **Agents** — Register AI agents, define hard maximum tool ceilings, and pause or activate agents.
+4. **Policies** — Inspect active security rules and publish new versioned policy revisions.
+5. **Passes** — Mint short-lived capability tokens, delegate narrower child passes, and revoke passes immediately.
+6. **Red-Team & Audit** — Inspect hash-chained audit records, verify chain integrity, execute the built-in adversarial test suite, and test raw gateway requests.
 
 ---
 
@@ -70,7 +72,13 @@ flowchart LR
 ### 1. Environment Configuration
 Create your local environment file from `.env.example` (never commit `.env` files or private keys to version control) and configure your local credentials and preferred LLM provider.
 
-### 2. Backend Setup
+### 2. One-Command Local Launch (Windows PowerShell)
+After creating `backend/.venv` and installing dependencies in `backend` and `frontend`, start both services in one terminal:
+```powershell
+.\run_local.ps1
+```
+
+### 3. Manual Backend & Frontend Setup
 ```powershell
 cd backend
 python -m venv .venv
@@ -79,7 +87,6 @@ python -m venv .venv
 .\.venv\Scripts\uvicorn.exe app.main:app --port 8000
 ```
 
-### 3. Frontend Setup
 ```powershell
 cd frontend
 npm install
