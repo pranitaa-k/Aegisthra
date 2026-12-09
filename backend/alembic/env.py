@@ -4,7 +4,8 @@ import os
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from app.db import Base
+from app.config import get_settings
+from app.db import Base, normalize_database_url
 import app.db_models  # noqa: F401 - register ORM metadata
 
 config = context.config
@@ -16,7 +17,10 @@ target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    return os.getenv("AEGISTHRA_DATABASE_URL", "sqlite:///./aegisthra_dev.db")
+    explicit_env = os.getenv("AEGISTHRA_DATABASE_URL")
+    if explicit_env and explicit_env != "sqlite:///./aegisthra_dev.db":
+        return normalize_database_url(explicit_env)
+    return get_settings().effective_migration_database_url
 
 
 def run_migrations_offline() -> None:

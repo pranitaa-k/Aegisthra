@@ -168,3 +168,36 @@ def test_demo_endpoint_disabled_when_flag_false(tmp_path: Path):
         assert sess.json()["demo_enabled"] is False
         res = client.post("/api/auth/demo")
         assert res.status_code == 403
+
+
+def test_neon_database_url_normalization_and_precedence():
+    from app.db import normalize_database_url
+
+    assert normalize_database_url("postgres://u:p@host/db?sslmode=require") == (
+        "postgresql+psycopg://u:p@host/db?sslmode=require"
+    )
+    assert normalize_database_url("postgresql://u:p@host/db") == (
+        "postgresql+psycopg://u:p@host/db"
+    )
+
+    dev_settings = Settings(
+        aegisthra_env="development",
+        aegisthra_operator_key="test-operator-key-0123456789",
+        database_url="postgresql://user:pass@ep-pooler.neon.tech/neondb?sslmode=require",
+        database_url_unpooled="postgresql://user:pass@ep-direct.neon.tech/neondb?sslmode=require",
+    )
+    assert dev_settings.effective_database_url == (
+        "postgresql+psycopg://user:pass@ep-pooler.neon.tech/neondb?sslmode=require"
+    )
+    assert dev_settings.effective_migration_database_url == (
+        "postgresql+psycopg://user:pass@ep-direct.neon.tech/neondb?sslmode=require"
+    )
+
+    test_settings = Settings(
+        aegisthra_env="test",
+        aegisthra_operator_key="test-operator-key-0123456789",
+        aegisthra_database_url="sqlite:///./unit_test.db",
+        database_url="postgresql://user:pass@ep-pooler.neon.tech/neondb?sslmode=require",
+    )
+    assert test_settings.effective_database_url == "sqlite:///./unit_test.db"
+    assert test_settings.effective_migration_database_url == "sqlite:///./unit_test.db"

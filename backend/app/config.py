@@ -1,21 +1,30 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.db import normalize_database_url
+
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
+_REPO_DIR = _BACKEND_DIR.parent
+_DEFAULT_SQLITE_URL = "sqlite:///./aegisthra_dev.db"
+
 
 class Settings(BaseSettings):
-    """Runtime configuration loaded from environment variables or local .env."""
+    """Runtime configuration loaded from environment variables, .env, or root .env.local."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_REPO_DIR / ".env.local", _BACKEND_DIR / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
     aegisthra_env: Literal["development", "test", "production"] = "development"
-    aegisthra_database_url: str = "sqlite:///./aegisthra_dev.db"
+    aegisthra_database_url: str = _DEFAULT_SQLITE_URL
+    database_url: str | None = None
+    database_url_unpooled: str | None = None
     aegisthra_operator_key: str = Field(..., min_length=16)
 
     aegisthra_key_id: str = "k1-2026-12"
@@ -90,6 +99,35 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.aegisthra_cors_origins.split(",") if o.strip()]
+
+    @property
+    def effective_database_url(self) -> str:
+        """
+        Resolve runtime DB URL:
+        - test env uses explicit aegisthra_database_url (isolated SQLite fixtures)
+        - explicit non-default AEGISTHRA_DATABASE_URL wins
+        - otherwise use Neon pooled DATABASE_URL when available, else local SQLite default
+        """
+        if self.aegisthra_env == "test":
+            return normalize_database_url(self.aegisthra_database_url)
+        if self.aegisthra_database_url and self.aegisthra_database_url != _DEFAULT_SQLITE_URL:
+            return normalize_database_url(self.aegisthra_database_url)
+        if self.database_url:
+            return normalize_database_url(self.database_url)
+        return normalize_database_url(self.aegisthra_database_url or _DEFAULT_SQLITE_URL)
+
+    @property
+    def effective_migration_database_url(self) -> str:
+        """Prefer direct unpooled Postgres connection for Alembic schema migrations."""
+        if self.aegisthra_env == "test":
+            return normalize_database_url(self.aegisthra_database_url)
+        if self.aegisthra_database_url and self.aegisthra_database_url != _DEFAULT_SQLITE_URL:
+            return normalize_database_url(self.aegisthra_database_url)
+        if self.database_url_unpooled:
+            return normalize_database_url(self.database_url_unpooled)
+        if self.database_url:
+            return normalize_database_url(self.database_url)
+        return normalize_database_url(self.aegisthra_database_url or _DEFAULT_SQLITE_URL)
 
 
 @lru_cache

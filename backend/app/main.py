@@ -74,7 +74,7 @@ from app.seed import seed_demo_data
 def create_app(custom_settings: Settings | None = None, *, init_schema: bool = False) -> FastAPI:
     """Construct the Aegisthra FastAPI application."""
     settings = custom_settings or get_settings()
-    engine = build_engine(settings.aegisthra_database_url)
+    engine = build_engine(settings.effective_database_url)
     session_factory = build_session_factory(engine)
     key_registry = build_key_registry(settings)
     demo_limiter = DemoRateLimiter(settings.aegisthra_demo_rate_limit_per_10m)

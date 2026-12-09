@@ -10,17 +10,32 @@ class Base(DeclarativeBase):
     """Declarative base for portable SQLAlchemy ORM models."""
 
 
+def normalize_database_url(database_url: str) -> str:
+    """Normalize PostgreSQL URLs to SQLAlchemy's psycopg (v3) dialect."""
+    trimmed = database_url.strip()
+    if trimmed.startswith("postgres://"):
+        return "postgresql+psycopg://" + trimmed[len("postgres://") :]
+    if trimmed.startswith("postgresql://"):
+        return "postgresql+psycopg://" + trimmed[len("postgresql://") :]
+    return trimmed
+
+
 def build_engine(database_url: str) -> Engine:
-    """Create a SQLAlchemy engine supporting both SQLite (dev/test) and PostgreSQL."""
-    is_sqlite = database_url.startswith("sqlite")
+    """Create a SQLAlchemy engine supporting both SQLite (dev/test) and PostgreSQL (Neon)."""
+    normalized_url = normalize_database_url(database_url)
+    is_sqlite = normalized_url.startswith("sqlite")
     kwargs: dict[str, Any] = {"future": True}
 
     if is_sqlite:
         kwargs["connect_args"] = {"check_same_thread": False}
-        if database_url in ("sqlite://", "sqlite:///:memory:"):
+        if normalized_url in ("sqlite://", "sqlite:///:memory:"):
             kwargs["poolclass"] = StaticPool
+    else:
+        # Neon pooled endpoints scale to zero; pre_ping + recycle prevent stale connection errors.
+        kwargs["pool_pre_ping"] = True
+        kwargs["pool_recycle"] = 300
 
-    engine = create_engine(database_url, **kwargs)
+    engine = create_engine(normalized_url, **kwargs)
 
     if is_sqlite:
         @event.listens_for(engine, "connect")
@@ -28,7 +43,7 @@ def build_engine(database_url: str) -> Engine:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON;")
             cursor.execute("PRAGMA busy_timeout=5000;")
-            if database_url not in ("sqlite://", "sqlite:///:memory:"):
+            if normalized_url not in ("sqlite://", "sqlite:///:memory:"):
                 cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.close()
 
