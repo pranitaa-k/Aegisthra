@@ -400,3 +400,18 @@ class InvoiceResponse(BaseModel):
     amount_cents: int
     status: str
     summary: str
+
+
+# --- Operator & Demo Session Schemas ---
+
+
+class OperatorLoginRequest(StrictBaseModel):
+    operator_key: str = Field(..., min_length=1, max_length=512)
+
+
+class SessionStatusResponse(BaseModel):
+    authenticated: bool
+    role: Literal["operator", "demo"] | None = None
+    demo_enabled: bool = True
+    expires_in_seconds: int | None = None
+    demo_rate_limit_per_10m: int = 10

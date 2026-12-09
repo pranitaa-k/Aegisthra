@@ -28,6 +28,16 @@ class Settings(BaseSettings):
     aegisthra_max_token_ttl_seconds: int = 900
     aegisthra_max_calls_cap: int = 100
     aegisthra_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    aegisthra_demo_mode_enabled: bool = True
+    aegisthra_demo_rate_limit_per_10m: int = 10
+    aegisthra_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    aegisthra_cookie_secure: bool | None = None
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        if self.aegisthra_cookie_secure is not None:
+            return self.aegisthra_cookie_secure
+        return self.aegisthra_env == "production"
 
     # Advisory AI intent-drift guardrail & agent LLM provider
     # "auto" prefers Gemini when AEGISTHRA_GEMINI_API_KEY is set, else OpenRouter, else offline

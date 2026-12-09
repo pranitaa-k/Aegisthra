@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
+import hmac
 import os
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
@@ -37,9 +38,11 @@ from app.schemas import (
     GatewayExecuteResponse,
     InvoiceCreateRequest,
     InvoiceResponse,
+    OperatorLoginRequest,
     PolicyResponse,
     PolicyUpsertRequest,
     RedTeamRunResponse,
+    SessionStatusResponse,
     TokenDelegateRequest,
     TokenMintRequest,
     TokenMintResponse,
@@ -49,7 +52,14 @@ from app.schemas import (
     WorkspaceTaskResponse,
 )
 from app.security.keys import build_key_registry
-from app.security.operator_auth import require_operator
+from app.security.operator_auth import (
+    SESSION_COOKIE_NAME,
+    DemoRateLimiter,
+    SessionActor,
+    create_session_token,
+    resolve_actor,
+    verify_session_token,
+)
 from app.security.policy import get_active_policy, upsert_and_activate_policy
 from app.security.tokens import (
     TokenValidationError,
@@ -67,10 +77,28 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     engine = build_engine(settings.aegisthra_database_url)
     session_factory = build_session_factory(engine)
     key_registry = build_key_registry(settings)
+    demo_limiter = DemoRateLimiter(settings.aegisthra_demo_rate_limit_per_10m)
     get_db = get_db_dependency(session_factory)
 
-    def _operator_dep(authorization: str | None = Header(default=None)) -> str:
-        return require_operator(authorization=authorization, settings=settings)
+    def _session_dep(
+        authorization: str | None = Header(default=None),
+        session_cookie: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
+    ) -> SessionActor:
+        return resolve_actor(
+            authorization=authorization,
+            session_cookie=session_cookie,
+            settings=settings,
+        )
+
+    def _operator_dep(
+        actor: SessionActor = Depends(_session_dep),
+    ) -> str:
+        if actor.role != "operator":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Operator sign-in required for this action; Demo Sandbox has read-only policy/agent permissions.",
+            )
+        return actor.subject
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -93,7 +121,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
-        allow_credentials=False,
+        allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Capability-Token"],
     )
@@ -119,13 +147,104 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
             "ai_model": ai_model,
         }
 
+    def _set_session_cookie(response: Response, role: str) -> int:
+        token_val, ttl = create_session_token(
+            "operator" if role == "operator" else "demo",
+            settings,
+        )
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token_val,
+            max_age=ttl,
+            httponly=True,
+            samesite=settings.aegisthra_cookie_samesite,
+            secure=settings.effective_cookie_secure,
+            path="/",
+        )
+        return ttl
+
+    @app.get("/api/auth/session", response_model=SessionStatusResponse)
+    def get_auth_session(
+        authorization: str | None = Header(default=None),
+        session_cookie: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
+    ) -> SessionStatusResponse:
+        if authorization and authorization.startswith("Bearer "):
+            presented = authorization[len("Bearer ") :].strip()
+            if presented and hmac.compare_digest(
+                presented.encode("utf-8"),
+                settings.aegisthra_operator_key.encode("utf-8"),
+            ):
+                return SessionStatusResponse(
+                    authenticated=True,
+                    role="operator",
+                    demo_enabled=settings.aegisthra_demo_mode_enabled,
+                    demo_rate_limit_per_10m=settings.aegisthra_demo_rate_limit_per_10m,
+                )
+        actor = verify_session_token(session_cookie, settings)
+        return SessionStatusResponse(
+            authenticated=actor is not None,
+            role=actor.role if actor else None,
+            demo_enabled=settings.aegisthra_demo_mode_enabled,
+            demo_rate_limit_per_10m=settings.aegisthra_demo_rate_limit_per_10m,
+        )
+
+    @app.post("/api/auth/login", response_model=SessionStatusResponse)
+    def login_operator(req: OperatorLoginRequest, response: Response) -> SessionStatusResponse:
+        if not hmac.compare_digest(
+            req.operator_key.encode("utf-8"),
+            settings.aegisthra_operator_key.encode("utf-8"),
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid operator credentials.",
+            )
+        ttl = _set_session_cookie(response, "operator")
+        return SessionStatusResponse(
+            authenticated=True,
+            role="operator",
+            demo_enabled=settings.aegisthra_demo_mode_enabled,
+            expires_in_seconds=ttl,
+            demo_rate_limit_per_10m=settings.aegisthra_demo_rate_limit_per_10m,
+        )
+
+    @app.post("/api/auth/demo", response_model=SessionStatusResponse)
+    def start_demo_session(response: Response) -> SessionStatusResponse:
+        if not settings.aegisthra_demo_mode_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Demo Sandbox mode is disabled on this server.",
+            )
+        ttl = _set_session_cookie(response, "demo")
+        return SessionStatusResponse(
+            authenticated=True,
+            role="demo",
+            demo_enabled=True,
+            expires_in_seconds=ttl,
+            demo_rate_limit_per_10m=settings.aegisthra_demo_rate_limit_per_10m,
+        )
+
+    @app.post("/api/auth/logout", response_model=SessionStatusResponse)
+    def logout_session(response: Response) -> SessionStatusResponse:
+        response.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path="/",
+            samesite=settings.aegisthra_cookie_samesite,
+            secure=settings.effective_cookie_secure,
+        )
+        return SessionStatusResponse(
+            authenticated=False,
+            role=None,
+            demo_enabled=settings.aegisthra_demo_mode_enabled,
+            demo_rate_limit_per_10m=settings.aegisthra_demo_rate_limit_per_10m,
+        )
+
     @app.get("/api/tools")
-    def list_tools(_op: str = Depends(_operator_dep)) -> dict[str, list[str]]:
+    def list_tools(_actor: SessionActor = Depends(_session_dep)) -> dict[str, list[str]]:
         return {"tools": list(ALLOWED_TOOLS)}
 
     @app.get("/api/agents", response_model=list[AgentResponse])
     def list_agents(
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> list[Agent]:
         return list(db.execute(select(Agent).order_by(Agent.created_at)).scalars().all())
@@ -171,7 +290,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
 
     @app.get("/api/policies", response_model=list[PolicyResponse])
     def list_policies(
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> list[Policy]:
         return list(db.execute(select(Policy).order_by(desc(Policy.created_at))).scalars().all())
@@ -187,7 +306,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     @app.post("/api/tokens/mint", response_model=TokenMintResponse, status_code=status.HTTP_201_CREATED)
     def mint_token(
         req: TokenMintRequest,
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> TokenMintResponse:
         agent = db.get(Agent, req.agent_id)
@@ -266,7 +385,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     @app.get("/api/tokens", response_model=list[TokenSummaryResponse])
     def list_tokens(
         limit: int = Query(default=25, ge=1, le=100),
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> list[IssuedToken]:
         stmt = select(IssuedToken).order_by(desc(IssuedToken.issued_at_epoch)).limit(limit)
@@ -276,7 +395,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     def revoke_token_endpoint(
         jti: str,
         req: TokenRevokeRequest,
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> IssuedToken:
         row = revoke_token(db, jti=jti, reason=req.reason)
@@ -301,7 +420,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     def list_audit_events(
         limit: int = Query(default=50, ge=1, le=200),
         decision: str | None = Query(default=None),
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> list[AuditEvent]:
         stmt = select(AuditEvent).order_by(desc(AuditEvent.seq))
@@ -312,7 +431,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
 
     @app.post("/api/audit/checkpoint", response_model=AuditCheckpointResponse, status_code=status.HTTP_201_CREATED)
     def sign_audit_checkpoint(
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> AuditCheckpoint:
         cp = create_signed_checkpoint(db, key_registry)
@@ -322,21 +441,21 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
 
     @app.get("/api/audit/checkpoints", response_model=list[AuditCheckpointResponse])
     def list_checkpoints(
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> list[AuditCheckpoint]:
         return list(db.execute(select(AuditCheckpoint).order_by(desc(AuditCheckpoint.id))).scalars().all())
 
     @app.get("/api/audit/verify", response_model=AuditVerifyResponse)
     def verify_audit(
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> dict:
         return verify_audit_integrity(db, key_registry)
 
     @app.post("/api/redteam/run", response_model=RedTeamRunResponse)
     def run_redteam_arena(
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
     ) -> RedTeamRunResponse:
         return run_redteam_suite(
             session_factory=session_factory,
@@ -347,8 +466,12 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     @app.post("/api/workspace/run-task", response_model=WorkspaceTaskResponse)
     def workspace_run_task(
         req: WorkspaceTaskRequest,
-        _op: str = Depends(_operator_dep),
+        request: Request,
+        actor: SessionActor = Depends(_session_dep),
     ) -> WorkspaceTaskResponse:
+        if actor.role == "demo":
+            client_ip = request.client.host if request.client else "unknown"
+            demo_limiter.check_and_consume(f"demo:{client_ip}")
         try:
             return run_agent_workspace_task(
                 req=req,
@@ -364,7 +487,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     @app.get("/api/workspace/runs", response_model=list[AgentRunSummaryResponse])
     def list_workspace_runs(
         limit: int = Query(default=20, ge=1, le=50),
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> list[AgentRun]:
         stmt = select(AgentRun).order_by(desc(AgentRun.created_at)).limit(limit)
@@ -372,7 +495,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
 
     @app.get("/api/data/customers", response_model=list[CustomerResponse])
     def list_workspace_customers(
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> list[DemoCustomer]:
         return list(db.execute(select(DemoCustomer).order_by(DemoCustomer.customer_id)).scalars().all())
@@ -380,7 +503,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     @app.post("/api/data/customers", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
     def create_workspace_customer(
         req: CustomerCreateRequest,
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> DemoCustomer:
         if db.get(DemoCustomer, req.customer_id) is not None:
@@ -398,7 +521,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
 
     @app.get("/api/data/invoices", response_model=list[InvoiceResponse])
     def list_workspace_invoices(
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> list[DemoInvoice]:
         return list(db.execute(select(DemoInvoice).order_by(DemoInvoice.invoice_id)).scalars().all())
@@ -406,7 +529,7 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     @app.post("/api/data/invoices", response_model=InvoiceResponse, status_code=status.HTTP_201_CREATED)
     def create_workspace_invoice(
         req: InvoiceCreateRequest,
-        _op: str = Depends(_operator_dep),
+        _actor: SessionActor = Depends(_session_dep),
         db: Session = Depends(get_db),
     ) -> DemoInvoice:
         if db.get(DemoInvoice, req.invoice_id) is not None:
