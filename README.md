@@ -61,9 +61,9 @@ Aegisthra pairs a public **Landing Page** (interactive gateway preview and archi
 
 ## Technology Stack
 
-* **Backend:** Python, FastAPI, Pydantic, SQLAlchemy, Alembic (SQLite / PostgreSQL), `PyJWT`, `cryptography` (`Ed25519`)
+* **Backend:** Python, FastAPI, Pydantic, SQLAlchemy, Alembic (SQLite / Neon PostgreSQL), `PyJWT`, `cryptography` (`Ed25519`)
 * **Frontend:** React, TypeScript, Vite, Tailwind CSS
-* **Infrastructure & Quality:** Docker Compose, Pytest, GitHub Actions CI
+* **Infrastructure & Quality:** Vercel (Frontend), Render + Neon PostgreSQL (Backend & DB), Docker Compose, Pytest, GitHub Actions CI
 
 ---
 

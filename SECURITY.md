@@ -11,9 +11,9 @@ This document defines Aegisthra's **trust boundaries**, **security guarantees**,
 ### Trust Boundaries
 1. **Untrusted / Semi-Trusted Caller Zone (Agents, Prompts, Browser UI):**
    - Agents only ever hold a short-lived `Ed25519` capability JWT (`X-Capability-Token`).
-   - The React console holds `AEGISTHRA_OPERATOR_KEY` strictly in component memory (`useState`); no secret is compiled into the Vite bundle or stored in `localStorage`.
+   - The React console authenticates via `HttpOnly`, `SameSite`, `Secure`-capable signed session cookies (`/api/auth/login` or optional rate-limited `/api/auth/demo`); no operator secret is compiled into the Vite bundle or stored in `localStorage`, `sessionStorage`, or persistent frontend state.
 2. **Control Plane (`/api/agents`, `/api/policies`, `/api/tokens/mint`, `/api/tokens/{jti}/revoke`):**
-   - Requires constant-time operator authentication (`require_operator` in `backend/app/security/operator_auth.py`).
+   - Requires constant-time operator or signed-cookie session authentication (`resolve_actor` and `verify_session_token` in `backend/app/security/operator_auth.py`), with RBAC separating full `operator` mutations (registering agents, suspending agents, updating policies) from read-only `demo` sandbox access and `DemoRateLimiter` quotas.
    - Enforces agent `allowed_tools_ceiling` caps and active declarative policy rules before minting any token.
 3. **Execution Gateway (`/api/gateway/execute`):**
    - Single fail-closed choke point (`backend/app/gateway.py`).
@@ -27,7 +27,7 @@ This document defines Aegisthra's **trust boundaries**, **security guarantees**,
 
 | Threat Area | Attack Vector | Aegisthra Mitigation | Residual Risk / Limitation |
 | :--- | :--- | :--- | :--- |
-| **1. Control-Plane Impersonation** | Agent or external caller tries to register agents, change policy, or mint tokens | Constant-time `hmac.compare_digest` bearer check (`require_operator`); agent ID alone never authenticates | Local MVP uses static dev key (`AEGISTHRA_OPERATOR_KEY`); production requires OIDC/SSO + MFA + mTLS |
+| **1. Control-Plane Impersonation** | Agent or external caller tries to register agents, change policy, or mint tokens | Constant-time `hmac.compare_digest` login + HMAC-SHA256 signed `HttpOnly` session cookies (`resolve_actor`) with `operator` vs read-only `demo` RBAC; agent ID alone never authenticates | Single-tenant deployments use static `AEGISTHRA_OPERATOR_KEY`; multi-tenant enterprise production requires OIDC/SSO + MFA + mTLS |
 | **2. Privilege Escalation & Self-Minting** | Agent requests tools outside its role ceiling or delegates broader child scopes | `allowed_tools_ceiling` enforced at mint; `delegate_capability_token` enforces `child_scope ⊆ parent_scope`, depth limits, and constraint tightening | Compromised operator credentials can still mint up to an agent's ceiling |
 | **3. Token Forgery & Algorithm Confusion** | Attacker sends `alg: none` or `HS256` token signed with Ed25519 public key PEM | Strict `EdDSA`-only verification (`verify_capability_jwt`), explicit `kid` lookup, `iss`/`aud`/`iat`/`nbf`/`exp` checks | Compromised `Ed25519` private key invalidates trust in tokens signed by that `kid` until rotated |
 | **4. Bearer Token Theft** | Stolen valid JWT used before expiry | Short TTL caps (`<= 900s`), narrow task `scope`, `max_calls` cap, instant `jti` revocation + ancestor revocation checks | Within remaining TTL and `max_calls`, a stolen bearer JWT can invoke permitted tools until sender-constrained tokens (mTLS/DPoP) are added |
