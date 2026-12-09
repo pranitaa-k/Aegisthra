@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react'
-import { delegateToken, mintToken, revokeToken } from '../../api/client'
+import { ApiError, delegateToken, mintToken, revokeToken } from '../../api/client'
 import type { Agent, MintedToken, TokenSummary, ToolName } from '../../types'
 import { TOOL_LABELS } from '../../utils/reasonTranslator'
 import { EmptyState, StatusBadge } from '../shared/StatusBadge'
@@ -13,7 +13,6 @@ const ALL_TOOLS: ToolName[] = [
 ]
 
 export function TokensPage({
-  operatorKey,
   agents,
   tokens,
   activeMinted,
@@ -21,7 +20,6 @@ export function TokensPage({
   onAfterChange,
   onAuthFailure,
 }: {
-  operatorKey: string
   agents: Agent[]
   tokens: TokenSummary[]
   activeMinted: MintedToken | null
@@ -46,7 +44,7 @@ export function TokensPage({
 
   function handleError(err: unknown) {
     const msg = err instanceof Error ? err.message : 'Token operation failed.'
-    if (msg.toLowerCase().includes('operator') || msg.includes('401') || msg.includes('403')) {
+    if (err instanceof ApiError && err.status === 401) {
       onAuthFailure(msg)
     }
     setFeedback({ tone: 'rose', text: msg })
@@ -57,7 +55,7 @@ export function TokensPage({
     setFeedback(null)
     setBusy(true)
     try {
-      const minted = await mintToken(operatorKey, {
+      const minted = await mintToken({
         agent_id: selectedAgentId,
         task_id: taskId.trim(),
         task_intent: taskIntent.trim(),
@@ -109,7 +107,7 @@ export function TokensPage({
   async function handleRevoke(jti: string) {
     setFeedback(null)
     try {
-      await revokeToken(operatorKey, jti, 'Revoked via Access Passes console')
+      await revokeToken(jti, 'Revoked via Access Passes console')
       await onAfterChange()
       setFeedback({ tone: 'emerald', text: `Revoked pass ${jti.slice(0, 10)}… immediately.` })
     } catch (err) {
@@ -123,7 +121,7 @@ export function TokensPage({
     <div className="space-y-5">
       {/* Segmented Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+        <div className="inline-flex rounded-xl border border-[#E4DDF5] bg-white p-1 shadow-sm">
           {(
             [
               { id: 'list', label: `Issued Passes (${tokens.length})` },
@@ -137,8 +135,8 @@ export function TokensPage({
               onClick={() => setTab(item.id)}
               className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 tab === item.id
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#6D28D9] text-white shadow-sm'
+                  : 'text-slate-600 hover:text-[#1E1538]'
               }`}
             >
               {item.label}
@@ -167,13 +165,13 @@ export function TokensPage({
 
       {/* TAB 1: Issued Tokens Table */}
       {tab === 'list' && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+        <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900">Issued Capability Passes</h2>
+            <h2 className="text-sm font-semibold text-[#1E1538]">Issued Capability Passes</h2>
             <button
               type="button"
               onClick={() => setTab('mint')}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+              className="rounded-lg bg-[#6D28D9] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#5B21B6]"
             >
               + Mint Pass
             </button>
@@ -186,7 +184,7 @@ export function TokensPage({
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500">
+                <thead className="border-b border-[#E4DDF5] text-slate-500">
                   <tr>
                     <th className="py-2 pr-3">Pass JTI</th>
                     <th className="py-2 pr-3">Agent</th>
@@ -220,7 +218,7 @@ export function TokensPage({
                         <td className="py-2.5 pr-3 font-mono text-slate-700">
                           {t.jti.slice(0, 10)}…
                         </td>
-                        <td className="py-2.5 pr-3 font-medium text-slate-900">{t.agent_id}</td>
+                        <td className="py-2.5 pr-3 font-medium text-[#1E1538]">{t.agent_id}</td>
                         <td className="py-2.5 pr-3 font-mono text-slate-500">{t.task_id}</td>
                         <td className="py-2.5 pr-3 text-slate-600">{t.scope.join(', ')}</td>
                         <td className="py-2.5 pr-3 font-mono text-slate-700">
@@ -255,9 +253,9 @@ export function TokensPage({
 
       {/* TAB 2: Mint New Pass */}
       {tab === 'mint' && (
-        <section className="max-w-2xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <section className="max-w-2xl rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">
+            <h2 className="text-sm font-semibold text-[#1E1538]">
               Mint Short-Lived Access Pass (Ed25519)
             </h2>
             <p className="text-xs text-slate-500">
@@ -272,7 +270,7 @@ export function TokensPage({
                 <select
                   value={selectedAgentId}
                   onChange={(e) => setSelectedAgentId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
                 >
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -287,7 +285,7 @@ export function TokensPage({
                   value={taskId}
                   onChange={(e) => setTaskId(e.target.value)}
                   required
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
                 />
               </div>
             </div>
@@ -298,7 +296,7 @@ export function TokensPage({
                 value={taskIntent}
                 onChange={(e) => setTaskIntent(e.target.value)}
                 required
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
               />
             </div>
 
@@ -310,7 +308,7 @@ export function TokensPage({
                   return (
                     <label
                       key={t}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E4DDF5] bg-slate-50 px-2.5 py-1 text-xs"
                     >
                       <input
                         type="checkbox"
@@ -337,7 +335,7 @@ export function TokensPage({
                   max={900}
                   value={ttlSeconds}
                   onChange={(e) => setTtlSeconds(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#1E1538]"
                 />
               </div>
               <div>
@@ -348,7 +346,7 @@ export function TokensPage({
                   max={100}
                   value={maxCalls}
                   onChange={(e) => setMaxCalls(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#1E1538]"
                 />
               </div>
               <div>
@@ -359,7 +357,7 @@ export function TokensPage({
                   max={3}
                   value={maxDelegationDepth}
                   onChange={(e) => setMaxDelegationDepth(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-[#1E1538]"
                 />
               </div>
             </div>
@@ -367,7 +365,7 @@ export function TokensPage({
             <button
               type="submit"
               disabled={busy || mintScope.length === 0}
-              className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              className="w-full rounded-xl bg-[#6D28D9] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-50"
             >
               {busy ? 'Minting...' : 'Mint Signed Capability Pass'}
             </button>
@@ -377,9 +375,9 @@ export function TokensPage({
 
       {/* TAB 3: Attenuated Child Delegation */}
       {tab === 'delegate' && (
-        <section className="max-w-2xl rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <section className="max-w-2xl rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Delegate Narrower Child Pass</h2>
+            <h2 className="text-sm font-semibold text-[#1E1538]">Delegate Narrower Child Pass</h2>
             <p className="text-xs text-slate-500">
               Child scope cannot exceed parent scope and inherits ancestor revocation checks.
             </p>
@@ -393,7 +391,7 @@ export function TokensPage({
                 <button
                   type="button"
                   onClick={() => setTab('mint')}
-                  className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                  className="rounded-xl bg-[#6D28D9] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#5B21B6]"
                 >
                   Go to Mint Pass
                 </button>
@@ -401,16 +399,16 @@ export function TokensPage({
             />
           ) : (
             <div className="space-y-4">
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-xs space-y-1">
+              <div className="rounded-xl border border-[#DDD6FE] bg-[#F3EFFB]/50 p-3.5 text-xs space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-indigo-900">
+                  <span className="font-semibold text-[#1E1538]">
                     Parent: {activeMinted.jti.slice(0, 12)}…
                   </span>
                   <StatusBadge tone="indigo">
                     Depth {activeMinted.delegation_depth}/{activeMinted.max_delegation_depth}
                   </StatusBadge>
                 </div>
-                <p className="font-mono text-[11px] text-indigo-800">
+                <p className="font-mono text-[11px] text-[#1E1538]">
                   Agent: {activeMinted.agent_id} · Scope: [{activeMinted.scope.join(', ')}]
                 </p>
               </div>
@@ -423,7 +421,7 @@ export function TokensPage({
                   <select
                     value={childAgentId}
                     onChange={(e) => setChildAgentId(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
                   >
                     {agents.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -443,7 +441,7 @@ export function TokensPage({
                       return (
                         <label
                           key={t}
-                          className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs"
+                          className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E4DDF5] bg-slate-50 px-2.5 py-1 text-xs"
                         >
                           <input
                             type="checkbox"

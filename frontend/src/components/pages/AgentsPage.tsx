@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react'
-import { registerAgent, toggleAgentStatus } from '../../api/client'
+import { ApiError, registerAgent, toggleAgentStatus } from '../../api/client'
 import type { Agent, ToolName } from '../../types'
 import { TOOL_LABELS } from '../../utils/reasonTranslator'
 import { EmptyState, StatusBadge } from '../shared/StatusBadge'
@@ -13,16 +13,17 @@ const ALL_TOOLS: ToolName[] = [
 ]
 
 export function AgentsPage({
-  operatorKey,
+  sessionRole,
   agents,
   onAfterChange,
   onAuthFailure,
 }: {
-  operatorKey: string
+  sessionRole: 'operator' | 'demo'
   agents: Agent[]
   onAfterChange: () => Promise<void>
   onAuthFailure: (msg: string) => void
 }) {
+  const isDemo = sessionRole === 'demo'
   const [agentId, setAgentId] = useState('')
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -35,10 +36,10 @@ export function AgentsPage({
     setFeedback(null)
     setSaving(true)
     try {
-      const created = await registerAgent(operatorKey, {
+      const created = await registerAgent({
         id: agentId.trim(),
         name: name.trim(),
-        description: description.trim() || 'Registered via Aegisthra My Agents',
+        description: description.trim() || 'Registered via Aegisthra Agent Registry',
         allowed_tools_ceiling: ceiling,
       })
       setAgentId('')
@@ -48,7 +49,7 @@ export function AgentsPage({
       setFeedback({ tone: 'emerald', text: `Registered agent '${created.name}' (${created.id}).` })
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to register agent.'
-      if (msg.toLowerCase().includes('operator') || msg.includes('401') || msg.includes('403')) {
+      if (err instanceof ApiError && err.status === 401) {
         onAuthFailure(msg)
       }
       setFeedback({ tone: 'rose', text: msg })
@@ -61,7 +62,7 @@ export function AgentsPage({
     setFeedback(null)
     try {
       const next = agent.status === 'active' ? 'suspended' : 'active'
-      await toggleAgentStatus(operatorKey, agent.id, next)
+      await toggleAgentStatus(agent.id, next)
       await onAfterChange()
       setFeedback({
         tone: 'emerald',
@@ -69,7 +70,7 @@ export function AgentsPage({
       })
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to update agent status.'
-      if (msg.toLowerCase().includes('operator') || msg.includes('401') || msg.includes('403')) {
+      if (err instanceof ApiError && err.status === 401) {
         onAuthFailure(msg)
       }
       setFeedback({ tone: 'rose', text: msg })
@@ -79,6 +80,11 @@ export function AgentsPage({
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <div className="lg:col-span-2 space-y-4">
+        {isDemo && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+            <strong>Demo Sandbox:</strong> Viewing registered agents and ceilings in read-only mode. Sign in as Security Operator to register or pause agents.
+          </div>
+        )}
         {feedback && (
           <div
             className={`rounded-xl border px-4 py-3 text-xs ${
@@ -101,12 +107,12 @@ export function AgentsPage({
             {agents.map((agent) => (
               <div
                 key={agent.id}
-                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                className="flex flex-col justify-between rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-semibold text-slate-900">{agent.name}</h3>
+                      <h3 className="text-sm font-semibold text-[#1E1538]">{agent.name}</h3>
                       <p className="font-mono text-xs text-slate-500">{agent.id}</p>
                     </div>
                     <StatusBadge tone={agent.status === 'active' ? 'emerald' : 'amber'}>
@@ -136,8 +142,9 @@ export function AgentsPage({
                   </span>
                   <button
                     type="button"
+                    disabled={isDemo}
                     onClick={() => handleToggle(agent)}
-                    className={`rounded-lg border px-3 py-1 text-xs font-medium ${
+                    className={`rounded-lg border px-3 py-1 text-xs font-medium disabled:opacity-50 ${
                       agent.status === 'active'
                         ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
                         : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
@@ -153,9 +160,9 @@ export function AgentsPage({
       </div>
 
       {/* Register New Agent */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm h-fit space-y-4">
+      <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm h-fit space-y-4">
         <div>
-          <h2 className="text-base font-semibold text-slate-900">Register New Agent</h2>
+          <h2 className="text-base font-semibold text-[#1E1538]">Register New Agent</h2>
           <p className="text-xs text-slate-500">
             Define an agent’s identity and hard maximum tool ceiling.
           </p>
@@ -170,7 +177,7 @@ export function AgentsPage({
               placeholder="e.g. support-analyst"
               pattern="^[a-z0-9][a-z0-9_-]{2,63}$"
               required
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
             />
           </div>
           <div>
@@ -180,7 +187,7 @@ export function AgentsPage({
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Support Analyst"
               required
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
             />
           </div>
           <div>
@@ -189,7 +196,7 @@ export function AgentsPage({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="What tasks does this agent handle?"
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
             />
           </div>
           <div>
@@ -203,7 +210,7 @@ export function AgentsPage({
                 return (
                   <label
                     key={tool}
-                    className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs hover:bg-slate-100"
+                    className="flex cursor-pointer items-start gap-2 rounded-xl border border-[#E4DDF5] bg-slate-50/70 p-2.5 text-xs hover:bg-slate-100"
                   >
                     <input
                       type="checkbox"
@@ -226,10 +233,10 @@ export function AgentsPage({
           </div>
           <button
             type="submit"
-            disabled={saving || ceiling.length === 0}
-            className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+            disabled={isDemo || saving || ceiling.length === 0}
+            className="w-full rounded-xl bg-[#6D28D9] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-50"
           >
-            {saving ? 'Registering...' : 'Register Agent'}
+            {isDemo ? 'Operator Login Required' : saving ? 'Registering...' : 'Register Agent'}
           </button>
         </form>
       </section>

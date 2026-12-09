@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react'
-import { createCustomer, createInvoice, runWorkspaceTask } from '../../api/client'
+import { ApiError, createCustomer, createInvoice, runWorkspaceTask } from '../../api/client'
 import type {
   Agent,
   AgentRunSummary,
@@ -58,7 +58,6 @@ function ProviderBadge({ provider }: { provider: string }) {
 }
 
 export function PlaygroundPage({
-  operatorKey,
   agents,
   customers,
   invoices,
@@ -68,7 +67,6 @@ export function PlaygroundPage({
   onAfterRun,
   onAuthFailure,
 }: {
-  operatorKey: string
   agents: Agent[]
   customers: WorkspaceCustomer[]
   invoices: WorkspaceInvoice[]
@@ -171,7 +169,7 @@ export function PlaygroundPage({
 
   async function handleRun(e: FormEvent) {
     e.preventDefault()
-    if (!operatorKey || !selectedAgent) return
+    if (!selectedAgent) return
     const trimmedPrompt = prompt.trim()
     if (trimmedPrompt.length < 3) {
       setRunError('Prompt must be at least 3 characters.')
@@ -187,7 +185,7 @@ export function PlaygroundPage({
     setExpandedStep(null)
     const trimmedDoc = untrustedDoc.trim()
     try {
-      const res = await runWorkspaceTask(operatorKey, {
+      const res = await runWorkspaceTask({
         agent_id: selectedAgent.id,
         task_prompt: trimmedPrompt,
         scope,
@@ -201,7 +199,7 @@ export function PlaygroundPage({
       await onAfterRun()
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Playground execution failed.'
-      if (msg.toLowerCase().includes('operator') || msg.includes('401') || msg.includes('403')) {
+      if (err instanceof ApiError && err.status === 401) {
         onAuthFailure(msg)
         return
       }
@@ -216,7 +214,7 @@ export function PlaygroundPage({
     setCustBusy(true)
     setCustMsg(null)
     try {
-      const created = await createCustomer(operatorKey, {
+      const created = await createCustomer({
         customer_id: custId.trim().toUpperCase(),
         name: custName.trim(),
         email: custEmail.trim(),
@@ -230,8 +228,8 @@ export function PlaygroundPage({
       await onAfterRun()
     } catch (err) {
       const msg = (err as Error).message
-      if (msg.includes('401') || msg.includes('403')) {
-        onAuthFailure('Operator key rejected.')
+      if (err instanceof ApiError && err.status === 401) {
+        onAuthFailure('Session expired.')
         return
       }
       setCustMsg({ tone: 'err', text: msg })
@@ -256,7 +254,7 @@ export function PlaygroundPage({
     setInvBusy(true)
     setInvMsg(null)
     try {
-      const created = await createInvoice(operatorKey, {
+      const created = await createInvoice({
         invoice_id: invId.trim().toUpperCase(),
         customer_id: invCustId,
         amount_cents: cents,
@@ -272,8 +270,8 @@ export function PlaygroundPage({
       await onAfterRun()
     } catch (err) {
       const msg = (err as Error).message
-      if (msg.includes('401') || msg.includes('403')) {
-        onAuthFailure('Operator key rejected.')
+      if (err instanceof ApiError && err.status === 401) {
+        onAuthFailure('Session expired.')
         return
       }
       setInvMsg({ tone: 'err', text: msg })
@@ -288,7 +286,7 @@ export function PlaygroundPage({
     <div className="space-y-5">
       {/* Clean Sub-Nav Tabs + Engine Status */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+        <div className="inline-flex rounded-xl border border-[#E4DDF5] bg-white p-1 shadow-sm">
           {(
             [
               { id: 'run', label: 'Live Playground' },
@@ -302,8 +300,8 @@ export function PlaygroundPage({
               onClick={() => setTab(item.id)}
               className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 tab === item.id
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#6D28D9] text-white shadow-sm'
+                  : 'text-slate-600 hover:text-[#1E1538]'
               }`}
             >
               {item.label}
@@ -326,7 +324,7 @@ export function PlaygroundPage({
           {/* Left Column: Composer */}
           <form
             onSubmit={handleRun}
-            className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4 h-fit"
+            className="lg:col-span-5 rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4 h-fit"
           >
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold text-slate-700">Agent</label>
@@ -339,7 +337,7 @@ export function PlaygroundPage({
             <select
               value={selectedAgentId}
               onChange={(e) => handleAgentChange(e.target.value)}
-              className="!mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none"
+              className="!mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-[#1E1538] focus:border-[#6D28D9] focus:outline-none"
             >
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -358,13 +356,13 @@ export function PlaygroundPage({
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder={`e.g. Look up invoice ${sampleInvoiceId}...`}
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm text-[#1E1538] focus:border-[#6D28D9] focus:bg-white focus:outline-none"
               />
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   onClick={() => applyPreset('safe')}
-                  className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                  className="rounded-md border border-[#E4DDF5] bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-[#F3EFFB] hover:text-[#6D28D9]"
                 >
                   Read {sampleInvoiceId}
                 </button>
@@ -391,7 +389,7 @@ export function PlaygroundPage({
                 <button
                   type="button"
                   onClick={() => setShowUntrusted((v) => !v)}
-                  className="font-medium text-slate-600 hover:text-indigo-700"
+                  className="font-medium text-slate-600 hover:text-[#6D28D9]"
                 >
                   {showUntrusted ? '− Hide External Document' : '+ Attach External Document'}
                 </button>
@@ -407,7 +405,7 @@ export function PlaygroundPage({
                     value={untrustedDoc}
                     onChange={(e) => setUntrustedDoc(e.target.value)}
                     placeholder="Untrusted email or attachment text (explicitly sets EXTERNAL_DOCUMENT taint)..."
-                    className="w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none"
+                    className="w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3 py-2 text-xs text-[#1E1538] focus:border-amber-500 focus:outline-none"
                   />
                   <p className="text-[11px] text-slate-500">
                     Tagged <code className="font-mono">EXTERNAL_DOCUMENT</code> across this task. Unmarked text in the prompt above remains <code className="font-mono">USER_INPUT</code>.
@@ -419,7 +417,7 @@ export function PlaygroundPage({
                 <button
                   type="button"
                   onClick={() => setShowScopeEditor((v) => !v)}
-                  className="font-medium text-slate-600 hover:text-indigo-700"
+                  className="font-medium text-slate-600 hover:text-[#6D28D9]"
                 >
                   {showScopeEditor ? '− Hide Token Scope' : `Token Scope (${scope.length} tools)`}
                 </button>
@@ -427,7 +425,7 @@ export function PlaygroundPage({
                   <button
                     type="button"
                     onClick={() => setScope(selectedAgent.allowed_tools_ceiling)}
-                    className="text-[11px] font-medium text-indigo-600 hover:underline"
+                    className="text-[11px] font-medium text-[#6D28D9] hover:underline"
                   >
                     Reset to ceiling
                   </button>
@@ -435,7 +433,7 @@ export function PlaygroundPage({
               </div>
 
               {showScopeEditor && (
-                <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#E4DDF5] bg-slate-50 p-2.5">
                   {ALL_TOOLS.map((tool) => {
                     const checked = scope.includes(tool)
                     const over = selectedAgent && !selectedAgent.allowed_tools_ceiling.includes(tool)
@@ -447,8 +445,8 @@ export function PlaygroundPage({
                         title={TOOL_LABELS[tool]?.description}
                         className={`rounded-md border px-2 py-1 font-mono text-[11px] ${
                           checked
-                            ? 'border-indigo-500 bg-indigo-50 font-semibold text-indigo-800'
-                            : 'border-slate-200 bg-white text-slate-600'
+                            ? 'border-[#6D28D9] bg-[#F3EFFB] font-semibold text-[#1E1538]'
+                            : 'border-[#E4DDF5] bg-white text-slate-600'
                         }`}
                       >
                         {checked ? '✓ ' : ''}
@@ -469,15 +467,15 @@ export function PlaygroundPage({
 
             <button
               type="submit"
-              disabled={!operatorKey || !selectedAgent || running}
-              className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
+              disabled={!selectedAgent || running}
+              className="w-full rounded-xl bg-[#6D28D9] px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#5B21B6] disabled:opacity-50"
             >
               {running ? 'Executing Orchestrator + Gateway...' : 'Run Prompt'}
             </button>
           </form>
 
           {/* Right Column: Live Execution & Security Evidence */}
-          <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="lg:col-span-7 rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm">
             {!runResult ? (
               <div className="py-12">
                 <EmptyState
@@ -501,7 +499,7 @@ export function PlaygroundPage({
 
                 {/* Compact Meta Row */}
                 <div className="grid gap-3 sm:grid-cols-2 text-xs">
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-semibold uppercase text-slate-500">
                         Submitted Prompt
@@ -510,9 +508,9 @@ export function PlaygroundPage({
                         {lastDoc ? 'EXTERNAL_DOCUMENT' : 'USER_INPUT'}
                       </StatusBadge>
                     </div>
-                    <p className="mt-1 text-slate-900">{lastPrompt}</p>
+                    <p className="mt-1 text-[#1E1538]">{lastPrompt}</p>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3">
                     <span className="text-[10px] font-semibold uppercase text-slate-500">
                       Granted Token Scope
                     </span>
@@ -520,7 +518,7 @@ export function PlaygroundPage({
                       {(runResult.scope ?? []).map((s) => (
                         <span
                           key={s}
-                          className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[11px] text-indigo-800"
+                          className="rounded bg-[#EDE9FE] px-1.5 py-0.5 font-mono text-[11px] text-[#1E1538]"
                         >
                           {s}
                         </span>
@@ -530,11 +528,11 @@ export function PlaygroundPage({
                 </div>
 
                 {/* Assistant Answer */}
-                <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
+                <div className="rounded-xl border border-[#EDE9FE] bg-[#F3EFFB]/40 p-3.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6D28D9]">
                     Assistant Response
                   </p>
-                  <p className="mt-1 text-sm leading-relaxed text-slate-900">
+                  <p className="mt-1 text-sm leading-relaxed text-[#1E1538]">
                     {runResult.final_response}
                   </p>
                 </div>
@@ -546,7 +544,7 @@ export function PlaygroundPage({
                   </p>
 
                   {runResult.steps.length === 0 ? (
-                    <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    <p className="rounded-xl border border-[#E4DDF5] bg-slate-50 px-3 py-2 text-xs text-slate-600">
                       Model responded directly without proposing any tool calls.
                     </p>
                   ) : (
@@ -567,7 +565,7 @@ export function PlaygroundPage({
                             className="flex w-full flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-left"
                           >
                             <div className="flex items-center gap-2">
-                              <span className="font-mono font-bold text-slate-900">
+                              <span className="font-mono font-bold text-[#1E1538]">
                                 #{step.step} {step.tool_name}
                               </span>
                               <StatusBadge tone={step.decision === 'ALLOW' ? 'emerald' : 'rose'}>
@@ -579,15 +577,15 @@ export function PlaygroundPage({
                               <span>·</span>
                               <span>{step.reason_code}</span>
                               <span>·</span>
-                              <span className="font-semibold text-slate-900">
+                              <span className="font-semibold text-[#1E1538]">
                                 seq #{step.audit_seq}
                               </span>
-                              <span className="text-indigo-600">{open ? '▲' : '▼'}</span>
+                              <span className="text-[#6D28D9]">{open ? '▲' : '▼'}</span>
                             </div>
                           </button>
 
                           {open && (
-                            <div className="border-t border-slate-200/80 bg-white/80 p-3.5 space-y-2.5">
+                            <div className="border-t border-[#E4DDF5]/80 bg-white/80 p-3.5 space-y-2.5">
                               <p className="text-slate-700">
                                 {explainReason(step.reason_code, step.reason_detail).summary}{' '}
                                 <span className="text-slate-500">({step.reason_detail})</span>
@@ -597,7 +595,7 @@ export function PlaygroundPage({
                                   <p className="mb-1 text-[10px] font-semibold uppercase text-slate-400">
                                     Proposed Arguments
                                   </p>
-                                  <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] text-slate-800">
+                                  <pre className="overflow-x-auto rounded-lg border border-[#E4DDF5] bg-slate-50 p-2 font-mono text-[11px] text-slate-800">
                                     {JSON.stringify(step.arguments, null, 2)}
                                   </pre>
                                 </div>
@@ -605,7 +603,7 @@ export function PlaygroundPage({
                                   <p className="mb-1 text-[10px] font-semibold uppercase text-slate-400">
                                     {step.result ? 'Tool Result' : 'AI Assessment / Block'}
                                   </p>
-                                  <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] text-slate-800">
+                                  <pre className="overflow-x-auto rounded-lg border border-[#E4DDF5] bg-slate-50 p-2 font-mono text-[11px] text-slate-800">
                                     {JSON.stringify(
                                       step.result ?? { denied: true, ai_assessment: step.ai_assessment },
                                       null,
@@ -629,7 +627,7 @@ export function PlaygroundPage({
 
       {/* TAB 2: Run History */}
       {tab === 'history' && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+        <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-3">
           {wsHistory.length === 0 ? (
             <EmptyState
               title="No Playground runs recorded yet"
@@ -643,7 +641,7 @@ export function PlaygroundPage({
                   <div key={run.run_id} className="py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-semibold text-slate-900">
+                        <p className="truncate text-xs font-semibold text-[#1E1538]">
                           {run.task_prompt}
                         </p>
                         <p className="mt-0.5 font-mono text-[11px] text-slate-500">
@@ -661,16 +659,16 @@ export function PlaygroundPage({
                         <button
                           type="button"
                           onClick={() => setExpandedRunId(open ? null : run.run_id)}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                          className="rounded-lg border border-[#E4DDF5] px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                         >
                           {open ? 'Hide' : 'Inspect'}
                         </button>
                       </div>
                     </div>
                     {open && (
-                      <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-2">
+                      <div className="mt-2.5 rounded-xl border border-[#E4DDF5] bg-slate-50 p-3 text-xs space-y-2">
                         <p className="text-slate-800">{run.final_response}</p>
-                        <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700">
+                        <pre className="overflow-x-auto rounded-lg border border-[#E4DDF5] bg-white p-2 font-mono text-[11px] text-slate-700">
                           {JSON.stringify(run.steps_json, null, 2)}
                         </pre>
                       </div>
@@ -689,9 +687,9 @@ export function PlaygroundPage({
           <div className="grid gap-5 lg:grid-cols-2">
             <form
               onSubmit={handleCreateCustomer}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+              className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-3"
             >
-              <h3 className="text-sm font-semibold text-slate-900">Add Customer</h3>
+              <h3 className="text-sm font-semibold text-[#1E1538]">Add Customer</h3>
               <div className="grid gap-2.5 sm:grid-cols-2">
                 <input
                   required
@@ -748,9 +746,9 @@ export function PlaygroundPage({
 
             <form
               onSubmit={handleCreateInvoice}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+              className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-3"
             >
-              <h3 className="text-sm font-semibold text-slate-900">Add Invoice</h3>
+              <h3 className="text-sm font-semibold text-[#1E1538]">Add Invoice</h3>
               <div className="grid gap-2.5 sm:grid-cols-2">
                 <input
                   required
@@ -818,15 +816,15 @@ export function PlaygroundPage({
               <button
                 type="submit"
                 disabled={invBusy || customers.length === 0}
-                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                className="rounded-xl bg-[#6D28D9] px-4 py-2 text-xs font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-50"
               >
                 {invBusy ? 'Saving...' : 'Create Invoice'}
               </button>
             </form>
           </div>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h3 className="mb-3 text-sm font-semibold text-slate-900">
+          <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm">
+            <h3 className="mb-3 text-sm font-semibold text-[#1E1538]">
               Persisted Invoices ({invoices.length})
             </h3>
             {invoices.length === 0 ? (
@@ -834,7 +832,7 @@ export function PlaygroundPage({
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                  <thead className="border-b border-[#E4DDF5] text-slate-500">
                     <tr>
                       <th className="py-2 pr-3">Invoice</th>
                       <th className="py-2 pr-3">Customer</th>
@@ -849,13 +847,13 @@ export function PlaygroundPage({
                       const c = customerMap.get(inv.customer_id)
                       return (
                         <tr key={inv.invoice_id} className="hover:bg-slate-50">
-                          <td className="py-2.5 pr-3 font-mono font-semibold text-slate-900">
+                          <td className="py-2.5 pr-3 font-mono font-semibold text-[#1E1538]">
                             {inv.invoice_id}
                           </td>
                           <td className="py-2.5 pr-3 text-slate-700">
                             {c ? `${c.name} (${inv.customer_id})` : inv.customer_id}
                           </td>
-                          <td className="py-2.5 pr-3 font-medium text-slate-900">
+                          <td className="py-2.5 pr-3 font-medium text-[#1E1538]">
                             {formatUsd(inv.amount_cents)}
                           </td>
                           <td className="py-2.5 pr-3">
@@ -883,7 +881,7 @@ export function PlaygroundPage({
                                 )
                                 setTab('run')
                               }}
-                              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                              className="rounded-lg border border-[#DDD6FE] bg-[#F3EFFB] px-2.5 py-1 text-[11px] font-semibold text-[#6D28D9] hover:bg-[#EDE9FE]"
                             >
                               Test in Prompt →
                             </button>

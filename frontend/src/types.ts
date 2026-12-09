@@ -219,3 +219,11 @@ export interface WorkspaceInvoice {
   status: 'open' | 'paid' | 'overdue'
   summary: string
 }
+
+export interface SessionStatus {
+  authenticated: boolean
+  role: 'operator' | 'demo' | null
+  demo_enabled: boolean
+  expires_in_seconds?: number | null
+  demo_rate_limit_per_10m: number
+}

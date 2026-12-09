@@ -1,14 +1,15 @@
 import type { ReactNode } from 'react'
 
-type BadgeTone = 'emerald' | 'rose' | 'amber' | 'indigo' | 'slate' | 'purple'
+type BadgeTone = 'emerald' | 'rose' | 'amber' | 'indigo' | 'orange' | 'slate' | 'purple'
 
 const TONE_CLASSES: Record<BadgeTone, string> = {
-  emerald: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  emerald: 'bg-[#ECFDF5] text-[#059669] border-[#A7F3D0]',
   rose: 'bg-rose-50 text-rose-700 border-rose-200',
-  amber: 'bg-amber-50 text-amber-700 border-amber-200',
-  indigo: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-  purple: 'bg-purple-50 text-purple-700 border-purple-200',
-  slate: 'bg-slate-100 text-slate-700 border-slate-200',
+  amber: 'bg-amber-50 text-amber-800 border-amber-200',
+  indigo: 'bg-[#F3EFFB] text-[#6D28D9] border-[#DDD6FE]',
+  orange: 'bg-[#F3EFFB] text-[#6D28D9] border-[#DDD6FE]',
+  purple: 'bg-[#F3EFFB] text-[#6D28D9] border-[#DDD6FE]',
+  slate: 'bg-[#F5F3FA] text-[#4C4268] border-[#E4DDF5]',
 }
 
 export function StatusBadge({

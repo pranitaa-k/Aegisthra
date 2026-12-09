@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react'
-import { upsertPolicy } from '../../api/client'
+import { ApiError, upsertPolicy } from '../../api/client'
 import type { Policy, ToolName } from '../../types'
 import { TOOL_LABELS } from '../../utils/reasonTranslator'
 import { EmptyState, StatusBadge } from '../shared/StatusBadge'
@@ -13,16 +13,17 @@ const ALL_TOOLS: ToolName[] = [
 ]
 
 export function PoliciesPage({
-  operatorKey,
+  sessionRole,
   policies,
   onAfterChange,
   onAuthFailure,
 }: {
-  operatorKey: string
+  sessionRole: 'operator' | 'demo'
   policies: Policy[]
   onAfterChange: () => Promise<void>
   onAuthFailure: (msg: string) => void
 }) {
+  const isDemo = sessionRole === 'demo'
   const activePolicy = policies.find((p) => p.is_active) ?? policies[0]
   const activeDomains = activePolicy?.rules_json.send_email?.allowed_domains ?? ['company.local', 'test.local']
   const activeRefundCap = activePolicy?.rules_json.issue_refund?.max_amount_cents ?? 50000
@@ -54,7 +55,7 @@ export function PoliciesPage({
       .filter(Boolean)
 
     try {
-      const updated = await upsertPolicy(operatorKey, {
+      const updated = await upsertPolicy({
         version: version.trim(),
         description: description.trim() || 'Updated via Policies & Guardrails',
         rules: {
@@ -73,7 +74,7 @@ export function PoliciesPage({
       })
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to publish policy.'
-      if (msg.toLowerCase().includes('operator') || msg.includes('401') || msg.includes('403')) {
+      if (err instanceof ApiError && err.status === 401) {
         onAuthFailure(msg)
       }
       setFeedback({ tone: 'rose', text: msg })
@@ -84,6 +85,11 @@ export function PoliciesPage({
 
   return (
     <div className="space-y-6">
+      {isDemo && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          <strong>Demo Sandbox:</strong> Viewing active rules and policy history in read-only mode. Sign in as Security Operator to publish policy changes.
+        </div>
+      )}
       {feedback && (
         <div
           className={`rounded-xl border px-4 py-3 text-xs ${
@@ -98,10 +104,10 @@ export function PoliciesPage({
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Active Protection Summary */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Active Protection Policy</h2>
+              <h2 className="text-base font-semibold text-[#1E1538]">Active Protection Policy</h2>
               <p className="text-xs text-slate-500">
                 Enforced deterministically on every gateway request.
               </p>
@@ -114,27 +120,27 @@ export function PoliciesPage({
           ) : (
             <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3">
                   <p className="text-[11px] font-medium text-slate-500">Allowed Email Domains</p>
                   <p className="mt-1 font-mono text-xs font-semibold text-slate-800">
                     {(activePolicy.rules_json.send_email?.allowed_domains ?? []).join(', ') || 'None'}
                   </p>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3">
                   <p className="text-[11px] font-medium text-slate-500">Max Refund Limit</p>
                   <p className="mt-1 font-mono text-xs font-semibold text-slate-800">
                     ${((activePolicy.rules_json.issue_refund?.max_amount_cents ?? 0) / 100).toFixed(2)}{' '}
                     ({activePolicy.rules_json.issue_refund?.max_amount_cents ?? 0} cents)
                   </p>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3">
                   <p className="text-[11px] font-medium text-slate-500">Token Lifetime &amp; Depth Caps</p>
                   <p className="mt-1 font-mono text-xs font-semibold text-slate-800">
                     TTL ≤ {activePolicy.rules_json.max_token_ttl_seconds ?? 900}s · Depth ≤{' '}
                     {activePolicy.rules_json.max_delegation_depth_cap ?? 3}
                   </p>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3">
                   <p className="text-[11px] font-medium text-slate-500">Blocked Tools</p>
                   <p className="mt-1 font-mono text-xs font-semibold text-slate-800">
                     {(activePolicy.rules_json.blocked_tools ?? []).length > 0
@@ -144,11 +150,11 @@ export function PoliciesPage({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs space-y-1">
-                <p className="font-semibold text-indigo-900">
+              <div className="rounded-xl border border-[#EDE9FE] bg-[#F3EFFB]/50 p-3.5 text-xs space-y-1">
+                <p className="font-semibold text-[#1E1538]">
                   Provenance Taint &amp; Advisory AI Guardrail
                 </p>
-                <p className="text-indigo-800/80">
+                <p className="text-[#1E1538]/80">
                   Untrusted external data automatically locks sensitive tools (<code className="font-mono">send_email</code>, <code className="font-mono">issue_refund</code>, <code className="font-mono">delete_record</code>). AI intent-drift assessment runs in advisory mode (can block drift, never overrides deterministic denials).
                 </p>
               </div>
@@ -156,13 +162,13 @@ export function PoliciesPage({
               <button
                 type="button"
                 onClick={() => setShowRawJson((v) => !v)}
-                className="text-xs font-medium text-indigo-600 hover:text-indigo-500"
+                className="text-xs font-medium text-[#6D28D9] hover:text-[#5B21B6]"
               >
                 {showRawJson ? 'Hide Raw Policy JSON' : 'Inspect Raw Policy JSON'}
               </button>
 
               {showRawJson && (
-                <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700">
+                <pre className="overflow-x-auto rounded-xl border border-[#E4DDF5] bg-slate-50 p-3 text-[11px] text-slate-700">
                   {JSON.stringify(activePolicy.rules_json, null, 2)}
                 </pre>
               )}
@@ -171,9 +177,9 @@ export function PoliciesPage({
         </section>
 
         {/* Publish Policy Version */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Publish New Policy Version</h2>
+            <h2 className="text-base font-semibold text-[#1E1538]">Publish New Policy Version</h2>
             <p className="text-xs text-slate-500">
               Creates and activates a new policy revision (<code className="font-mono">PUT /api/policies</code>).
             </p>
@@ -188,7 +194,7 @@ export function PoliciesPage({
                   onChange={(e) => setVersion(e.target.value)}
                   pattern="^v[0-9]{1,8}(\.[0-9]{1,4})?$"
                   required
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
                 />
               </div>
               <div>
@@ -201,7 +207,7 @@ export function PoliciesPage({
                   max={500000}
                   value={refundCapCents}
                   onChange={(e) => setRefundCapCents(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
                 />
               </div>
             </div>
@@ -211,7 +217,7 @@ export function PoliciesPage({
               <input
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
               />
             </div>
 
@@ -222,7 +228,7 @@ export function PoliciesPage({
               <input
                 value={domainsInput}
                 onChange={(e) => setDomainsInput(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
               />
             </div>
 
@@ -237,7 +243,7 @@ export function PoliciesPage({
                   max={3600}
                   value={ttlCapSeconds}
                   onChange={(e) => setTtlCapSeconds(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
                 />
               </div>
               <div>
@@ -250,7 +256,7 @@ export function PoliciesPage({
                   max={5}
                   value={depthCap}
                   onChange={(e) => setDepthCap(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-[#1E1538]"
                 />
               </div>
             </div>
@@ -265,7 +271,7 @@ export function PoliciesPage({
                   return (
                     <label
                       key={tool}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E4DDF5] bg-slate-50 px-2.5 py-1 text-xs"
                     >
                       <input
                         type="checkbox"
@@ -285,21 +291,21 @@ export function PoliciesPage({
 
             <button
               type="submit"
-              disabled={saving}
-              className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              disabled={isDemo || saving}
+              className="w-full rounded-xl bg-[#6D28D9] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-50"
             >
-              {saving ? 'Publishing...' : 'Publish & Activate Policy'}
+              {isDemo ? 'Operator Login Required' : saving ? 'Publishing...' : 'Publish & Activate Policy'}
             </button>
           </form>
         </section>
       </div>
 
       {/* Policy Version History */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Policy Version History</h2>
+      <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-3">
+        <h2 className="text-base font-semibold text-[#1E1538]">Policy Version History</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 text-slate-500">
+            <thead className="border-b border-[#E4DDF5] text-slate-500">
               <tr>
                 <th className="py-2 pr-3">Version</th>
                 <th className="py-2 pr-3">Status</th>
@@ -310,7 +316,7 @@ export function PoliciesPage({
             <tbody className="divide-y divide-slate-100">
               {policies.map((p) => (
                 <tr key={p.version} className="hover:bg-slate-50">
-                  <td className="py-2.5 pr-3 font-mono font-semibold text-slate-900">{p.version}</td>
+                  <td className="py-2.5 pr-3 font-mono font-semibold text-[#1E1538]">{p.version}</td>
                   <td className="py-2.5 pr-3">
                     <StatusBadge tone={p.is_active ? 'emerald' : 'slate'}>
                       {p.is_active ? 'Active' : 'Inactive'}

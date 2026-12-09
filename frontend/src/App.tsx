@@ -1,20 +1,26 @@
+import { motion } from 'framer-motion'
 import { useEffect, useState } from 'react'
 import {
+  ApiError,
   fetchAgents,
   fetchAuditEvents,
   fetchCustomers,
   fetchHealth,
   fetchInvoices,
   fetchPolicies,
+  fetchSessionStatus,
   fetchTokens,
   fetchWorkspaceRuns,
+  loginOperator,
+  logoutSession,
+  startDemoSession,
   verifyAuditChain,
 } from './api/client'
 import { OperatorUnlockModal } from './components/auth/OperatorUnlockModal'
-import { Sidebar, type PageId } from './components/layout/Sidebar'
-import { TopBar } from './components/layout/TopBar'
+import { Navbar, type PageId } from './components/layout/Navbar'
 import { AgentsPage } from './components/pages/AgentsPage'
-import { OverviewPage } from './components/pages/OverviewPage'
+import { DashboardPage } from './components/pages/DashboardPage'
+import { LandingPage } from './components/pages/LandingPage'
 import { PlaygroundPage } from './components/pages/PlaygroundPage'
 import { PoliciesPage } from './components/pages/PoliciesPage'
 import { RedTeamAuditPage } from './components/pages/RedTeamAuditPage'
@@ -27,20 +33,26 @@ import type {
   MintedToken,
   Policy,
   RedTeamRunResult,
+  SessionStatus,
   TokenSummary,
   WorkspaceCustomer,
   WorkspaceInvoice,
 } from './types'
 
 export default function App() {
-  // Development-only operator key held strictly in React component memory.
-  const [operatorKey, setOperatorKey] = useState('')
+  const [session, setSession] = useState<SessionStatus>({
+    authenticated: false,
+    role: null,
+    demo_enabled: true,
+    demo_rate_limit_per_10m: 10,
+  })
+  const [bootstrapping, setBootstrapping] = useState(true)
+  const [signInOpen, setSignInOpen] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
   const [unlocking, setUnlocking] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
 
-  const [activePage, setActivePage] = useState<PageId>('overview')
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [activePage, setActivePage] = useState<PageId>('landing')
 
   const [health, setHealth] = useState<{
     status: string
@@ -64,14 +76,8 @@ export default function App() {
   const [customers, setCustomers] = useState<WorkspaceCustomer[]>([])
   const [invoices, setInvoices] = useState<WorkspaceInvoice[]>([])
 
-  useEffect(() => {
-    void fetchHealth()
-      .then(setHealth)
-      .catch(() => setHealth(null))
-  }, [])
-
   function clearSensitiveState(reason?: string) {
-    setOperatorKey('')
+    setSession((prev) => ({ ...prev, authenticated: false, role: null }))
     setAgents([])
     setTokens([])
     setPolicies([])
@@ -82,10 +88,16 @@ export default function App() {
     setActiveMinted(null)
     setCustomers([])
     setInvoices([])
-    setAuthError(reason ?? null)
+    setActivePage('landing')
+    if (reason) {
+      setAuthError(reason)
+      setSignInOpen(true)
+    } else {
+      setAuthError(null)
+    }
   }
 
-  async function refreshAll(opKey: string, filter = auditFilter) {
+  async function refreshAll(filter = auditFilter) {
     setRefreshing(true)
     try {
       const [
@@ -98,13 +110,13 @@ export default function App() {
         invoiceList,
         healthData,
       ] = await Promise.all([
-        fetchAgents(opKey),
-        fetchTokens(opKey),
-        fetchPolicies(opKey),
-        fetchAuditEvents(opKey, filter === 'ALL' ? undefined : filter),
-        fetchWorkspaceRuns(opKey),
-        fetchCustomers(opKey),
-        fetchInvoices(opKey),
+        fetchAgents(),
+        fetchTokens(),
+        fetchPolicies(),
+        fetchAuditEvents(filter === 'ALL' ? undefined : filter),
+        fetchWorkspaceRuns(),
+        fetchCustomers(),
+        fetchInvoices(),
         fetchHealth(),
       ])
       setAgents(agentList)
@@ -117,7 +129,7 @@ export default function App() {
       setHealth(healthData)
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Session validation failed.'
-      if (msg.toLowerCase().includes('operator') || msg.includes('401') || msg.includes('403')) {
+      if (err instanceof ApiError && err.status === 401) {
         clearSensitiveState(msg)
       }
       throw err
@@ -126,12 +138,42 @@ export default function App() {
     }
   }
 
-  async function handleUnlock(key: string) {
+  useEffect(() => {
+    let active = true
+    async function init() {
+      try {
+        const [healthData, sess] = await Promise.all([
+          fetchHealth().catch(() => null),
+          fetchSessionStatus().catch(() => null),
+        ])
+        if (!active) return
+        setHealth(healthData)
+        if (sess) {
+          setSession(sess)
+          if (sess.authenticated) {
+            await refreshAll()
+            if (active) setActivePage('dashboard')
+          }
+        }
+      } finally {
+        if (active) setBootstrapping(false)
+      }
+    }
+    void init()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function handleLoginOperator(operatorKey: string) {
     setAuthError(null)
     setUnlocking(true)
     try {
-      await refreshAll(key)
-      setOperatorKey(key)
+      const sess = await loginOperator(operatorKey)
+      setSession(sess)
+      await refreshAll()
+      setSignInOpen(false)
+      setActivePage('dashboard')
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Operator authentication failed.'
       setAuthError(msg)
@@ -140,130 +182,193 @@ export default function App() {
     }
   }
 
+  async function handleStartDemo() {
+    setAuthError(null)
+    setUnlocking(true)
+    try {
+      const sess = await startDemoSession()
+      setSession(sess)
+      await refreshAll()
+      setSignInOpen(false)
+      setActivePage('dashboard')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to start demo session.'
+      setAuthError(msg)
+      setSignInOpen(true)
+    } finally {
+      setUnlocking(false)
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      const sess = await logoutSession()
+      clearSensitiveState()
+      setSession(sess)
+    } catch {
+      clearSensitiveState()
+    }
+  }
+
   async function handleAuditFilterChange(filter: 'ALL' | 'ALLOW' | 'DENY') {
     setAuditFilter(filter)
-    if (!operatorKey) return
-    const list = await fetchAuditEvents(operatorKey, filter === 'ALL' ? undefined : filter)
+    if (!session.authenticated) return
+    const list = await fetchAuditEvents(filter === 'ALL' ? undefined : filter)
     setAuditEvents(list)
   }
 
   async function handleVerifyAudit() {
-    if (!operatorKey) return
-    const res = await verifyAuditChain(operatorKey)
+    if (!session.authenticated) return
+    const res = await verifyAuditChain()
     setAuditVerify(res)
   }
 
+  function handleSelectPage(page: PageId) {
+    if (page !== 'landing' && !session.authenticated) {
+      setSignInOpen(true)
+      return
+    }
+    setActivePage(page)
+  }
+
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      <Sidebar
+    <div className="min-h-screen bg-[#FAF9FC] text-[#1E1538] flex flex-col">
+      <Navbar
         activePage={activePage}
-        onSelectPage={setActivePage}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        policyVersion={health?.policy_version}
-        aiMode={health?.ai_mode}
+        authenticated={session.authenticated}
+        sessionRole={session.authenticated ? session.role : null}
+        demoEnabled={session.demo_enabled}
+        health={health}
+        refreshing={refreshing}
+        loadingAuth={unlocking}
+        onSelectPage={handleSelectPage}
+        onRefresh={() => {
+          if (session.authenticated) void refreshAll()
+        }}
+        onOpenSignIn={() => {
+          setAuthError(null)
+          setSignInOpen(true)
+        }}
+        onStartDemo={() => void handleStartDemo()}
+        onLogout={() => void handleLogout()}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar
-          activePage={activePage}
-          health={health}
-          unlocked={Boolean(operatorKey)}
-          refreshing={refreshing}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onRefresh={() => {
-            if (operatorKey) void refreshAll(operatorKey)
-          }}
-          onLock={() => clearSensitiveState()}
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-7 sm:px-6">
+        {bootstrapping ? (
+          <div className="mx-auto mt-16 max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500 shadow-sm">
+            Initializing session...
+          </div>
+        ) : (
+          <motion.div
+            key={activePage}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.18 }}
+          >
+            {activePage === 'landing' && (
+              <LandingPage
+                authenticated={session.authenticated}
+                demoEnabled={session.demo_enabled}
+                demoRateLimit={session.demo_rate_limit_per_10m}
+                backendOnline={Boolean(health)}
+                loadingAuth={unlocking}
+                onStartDemo={handleStartDemo}
+                onOpenSignIn={() => {
+                  setAuthError(null)
+                  setSignInOpen(true)
+                }}
+                onNavigate={handleSelectPage}
+              />
+            )}
+
+            {session.authenticated && session.role && activePage === 'dashboard' && (
+              <DashboardPage
+                agents={agents}
+                policies={policies}
+                tokens={tokens}
+                auditEvents={auditEvents}
+                auditVerify={auditVerify}
+                wsHistory={wsHistory}
+                aiMode={health?.ai_mode}
+                aiModel={health?.ai_model}
+                onNavigate={handleSelectPage}
+                onVerifyAudit={handleVerifyAudit}
+              />
+            )}
+
+            {session.authenticated && session.role && activePage === 'playground' && (
+              <PlaygroundPage
+                agents={agents}
+                customers={customers}
+                invoices={invoices}
+                wsHistory={wsHistory}
+                aiMode={health?.ai_mode}
+                aiModel={health?.ai_model}
+                onAfterRun={() => refreshAll()}
+                onAuthFailure={(msg) => clearSensitiveState(msg)}
+              />
+            )}
+
+            {session.authenticated && session.role && activePage === 'agents' && (
+              <AgentsPage
+                sessionRole={session.role}
+                agents={agents}
+                onAfterChange={() => refreshAll()}
+                onAuthFailure={(msg) => clearSensitiveState(msg)}
+              />
+            )}
+
+            {session.authenticated && session.role && activePage === 'policies' && (
+              <PoliciesPage
+                sessionRole={session.role}
+                policies={policies}
+                onAfterChange={() => refreshAll()}
+                onAuthFailure={(msg) => clearSensitiveState(msg)}
+              />
+            )}
+
+            {session.authenticated && session.role && activePage === 'tokens' && (
+              <TokensPage
+                agents={agents}
+                tokens={tokens}
+                activeMinted={activeMinted}
+                onTokenMinted={setActiveMinted}
+                onAfterChange={() => refreshAll()}
+                onAuthFailure={(msg) => clearSensitiveState(msg)}
+              />
+            )}
+
+            {session.authenticated && session.role && activePage === 'audit' && (
+              <RedTeamAuditPage
+                agents={agents}
+                auditEvents={auditEvents}
+                auditFilter={auditFilter}
+                auditVerify={auditVerify}
+                redTeamResult={redTeamResult}
+                activeMinted={activeMinted}
+                onSetAuditFilter={handleAuditFilterChange}
+                onSetAuditVerify={setAuditVerify}
+                onSetRedTeamResult={setRedTeamResult}
+                onAfterChange={() => refreshAll()}
+                onAuthFailure={(msg) => clearSensitiveState(msg)}
+              />
+            )}
+          </motion.div>
+        )}
+      </main>
+
+      {signInOpen && (
+        <OperatorUnlockModal
+          backendOnline={Boolean(health)}
+          demoEnabled={session.demo_enabled}
+          demoRateLimit={session.demo_rate_limit_per_10m}
+          authError={authError}
+          loading={unlocking}
+          onLoginOperator={handleLoginOperator}
+          onStartDemo={handleStartDemo}
+          onClose={() => setSignInOpen(false)}
         />
-
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
-          {!operatorKey ? (
-            <OperatorUnlockModal
-              backendOnline={Boolean(health)}
-              authError={authError}
-              loading={unlocking}
-              onUnlock={handleUnlock}
-            />
-          ) : (
-            <>
-              {activePage === 'overview' && (
-                <OverviewPage
-                  agents={agents}
-                  policies={policies}
-                  tokens={tokens}
-                  auditEvents={auditEvents}
-                  auditVerify={auditVerify}
-                  wsHistory={wsHistory}
-                  onNavigate={setActivePage}
-                  onVerifyAudit={handleVerifyAudit}
-                />
-              )}
-
-              {activePage === 'playground' && (
-                <PlaygroundPage
-                  operatorKey={operatorKey}
-                  agents={agents}
-                  customers={customers}
-                  invoices={invoices}
-                  wsHistory={wsHistory}
-                  aiMode={health?.ai_mode}
-                  aiModel={health?.ai_model}
-                  onAfterRun={() => refreshAll(operatorKey)}
-                  onAuthFailure={(msg) => clearSensitiveState(msg)}
-                />
-              )}
-
-              {activePage === 'agents' && (
-                <AgentsPage
-                  operatorKey={operatorKey}
-                  agents={agents}
-                  onAfterChange={() => refreshAll(operatorKey)}
-                  onAuthFailure={(msg) => clearSensitiveState(msg)}
-                />
-              )}
-
-              {activePage === 'policies' && (
-                <PoliciesPage
-                  operatorKey={operatorKey}
-                  policies={policies}
-                  onAfterChange={() => refreshAll(operatorKey)}
-                  onAuthFailure={(msg) => clearSensitiveState(msg)}
-                />
-              )}
-
-              {activePage === 'tokens' && (
-                <TokensPage
-                  operatorKey={operatorKey}
-                  agents={agents}
-                  tokens={tokens}
-                  activeMinted={activeMinted}
-                  onTokenMinted={setActiveMinted}
-                  onAfterChange={() => refreshAll(operatorKey)}
-                  onAuthFailure={(msg) => clearSensitiveState(msg)}
-                />
-              )}
-
-              {activePage === 'audit' && (
-                <RedTeamAuditPage
-                  operatorKey={operatorKey}
-                  agents={agents}
-                  auditEvents={auditEvents}
-                  auditFilter={auditFilter}
-                  auditVerify={auditVerify}
-                  redTeamResult={redTeamResult}
-                  activeMinted={activeMinted}
-                  onSetAuditFilter={handleAuditFilterChange}
-                  onSetAuditVerify={setAuditVerify}
-                  onSetRedTeamResult={setRedTeamResult}
-                  onAfterChange={() => refreshAll(operatorKey)}
-                  onAuthFailure={(msg) => clearSensitiveState(msg)}
-                />
-              )}
-            </>
-          )}
-        </main>
-      </div>
+      )}
     </div>
   )
 }

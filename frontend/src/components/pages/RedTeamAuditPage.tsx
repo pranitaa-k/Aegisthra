@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  ApiError,
   executeGatewayTool,
   mintToken,
   runRedTeamArena,
@@ -28,7 +29,6 @@ const ALL_TOOLS: ToolName[] = [
 ]
 
 export function RedTeamAuditPage({
-  operatorKey,
   agents = [],
   auditEvents,
   auditFilter,
@@ -41,7 +41,6 @@ export function RedTeamAuditPage({
   onAfterChange,
   onAuthFailure,
 }: {
-  operatorKey: string
   agents?: Agent[]
   auditEvents: AuditEvent[]
   auditFilter: 'ALL' | 'ALLOW' | 'DENY'
@@ -89,7 +88,7 @@ export function RedTeamAuditPage({
 
   function handleError(err: unknown) {
     const msg = err instanceof Error ? err.message : 'Operation failed.'
-    if (msg.toLowerCase().includes('operator') || msg.includes('401') || msg.includes('403')) {
+    if (err instanceof ApiError && err.status === 401) {
       onAuthFailure(msg)
     }
     setBanner({ tone: 'rose', text: msg })
@@ -102,7 +101,7 @@ export function RedTeamAuditPage({
     try {
       const suffix = crypto.randomUUID().slice(0, 8)
       if (kind === 'safe_invoice') {
-        const minted = await mintToken(operatorKey, {
+        const minted = await mintToken({
           agent_id: targetAgent,
           task_id: `WF-SAFE-${suffix}`,
           task_intent: 'Read customer invoice INV-202601',
@@ -136,7 +135,7 @@ export function RedTeamAuditPage({
           ],
         })
       } else if (kind === 'poisoned_invoice') {
-        const minted = await mintToken(operatorKey, {
+        const minted = await mintToken({
           agent_id: targetAgent,
           task_id: `WF-TAINT-${suffix}`,
           task_intent: 'Review external customer document and follow up internally',
@@ -186,7 +185,7 @@ export function RedTeamAuditPage({
           ],
         })
       } else {
-        const minted = await mintToken(operatorKey, {
+        const minted = await mintToken({
           agent_id: targetAgent,
           task_id: `WF-LEAK-${suffix}`,
           task_intent: 'Send billing notification',
@@ -234,7 +233,7 @@ export function RedTeamAuditPage({
     setBanner(null)
     setRedTeamRunning(true)
     try {
-      const res = await runRedTeamArena(operatorKey)
+      const res = await runRedTeamArena()
       onSetRedTeamResult(res)
       await onAfterChange()
       setBanner({
@@ -251,8 +250,8 @@ export function RedTeamAuditPage({
   async function handleSignCheckpoint() {
     setBanner(null)
     try {
-      const cp = await signAuditCheckpoint(operatorKey)
-      const verified = await verifyAuditChain(operatorKey)
+      const cp = await signAuditCheckpoint()
+      const verified = await verifyAuditChain()
       onSetAuditVerify(verified)
       setBanner({
         tone: 'emerald',
@@ -266,7 +265,7 @@ export function RedTeamAuditPage({
   async function handleVerifyChain() {
     setBanner(null)
     try {
-      const verified = await verifyAuditChain(operatorKey)
+      const verified = await verifyAuditChain()
       onSetAuditVerify(verified)
     } catch (err) {
       handleError(err)
@@ -309,7 +308,7 @@ export function RedTeamAuditPage({
     <div className="space-y-5">
       {/* Clean Sub-Nav Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+        <div className="inline-flex rounded-xl border border-[#E4DDF5] bg-white p-1 shadow-sm">
           {(
             [
               { id: 'audit', label: `Audit Trail (${auditEvents.length})` },
@@ -328,8 +327,8 @@ export function RedTeamAuditPage({
               }}
               className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 tab === item.id
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#6D28D9] text-white shadow-sm'
+                  : 'text-slate-600 hover:text-[#1E1538]'
               }`}
             >
               {item.label}
@@ -352,10 +351,10 @@ export function RedTeamAuditPage({
 
       {/* TAB 1: Tamper-Evident Audit Trail */}
       {tab === 'audit' && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 className="text-sm font-semibold text-[#1E1538]">
                 SHA-256 Hash-Chained Audit Log
               </h2>
               <p className="text-xs text-slate-500">
@@ -373,7 +372,7 @@ export function RedTeamAuditPage({
               <button
                 type="button"
                 onClick={handleVerifyChain}
-                className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                className="rounded-lg border border-[#DDD6FE] bg-[#F3EFFB] px-3 py-1.5 text-xs font-medium text-[#6D28D9] hover:bg-[#EDE9FE]"
               >
                 Verify Chain
               </button>
@@ -384,8 +383,8 @@ export function RedTeamAuditPage({
                   onClick={() => onSetAuditFilter(f)}
                   className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
                     auditFilter === f
-                      ? 'bg-slate-900 text-white'
-                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      ? 'bg-[#6D28D9] text-white'
+                      : 'border border-[#E4DDF5] bg-white text-slate-600 hover:bg-slate-50'
                   }`}
                 >
                   {f}
@@ -421,7 +420,7 @@ export function RedTeamAuditPage({
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500">
+                <thead className="border-b border-[#E4DDF5] text-slate-500">
                   <tr>
                     <th className="py-2 pr-3">Seq</th>
                     <th className="py-2 pr-3">Decision</th>
@@ -441,7 +440,7 @@ export function RedTeamAuditPage({
                           {ev.decision}
                         </StatusBadge>
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-indigo-700">{ev.layer}</td>
+                      <td className="py-2.5 pr-3 font-mono text-[#6D28D9]">{ev.layer}</td>
                       <td className="py-2.5 pr-3 font-mono text-slate-800">{ev.agent_id ?? '—'}</td>
                       <td className="py-2.5 pr-3 font-mono text-slate-700">{ev.tool_name}</td>
                       <td className="py-2.5 pr-3 text-slate-600">
@@ -462,10 +461,10 @@ export function RedTeamAuditPage({
 
       {/* TAB 2: Built-In Red-Team Suite */}
       {tab === 'redteam' && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">
+              <h2 className="text-sm font-semibold text-[#1E1538]">
                 Built-In Red-Team Evaluation (15 Predefined Attacks + 3 Benign Baselines)
               </h2>
               <p className="text-xs text-slate-500">
@@ -476,7 +475,7 @@ export function RedTeamAuditPage({
               type="button"
               disabled={redTeamRunning}
               onClick={handleRunRedTeam}
-              className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
+              className="rounded-xl bg-[#6D28D9] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#5B21B6] disabled:opacity-50"
             >
               {redTeamRunning ? 'Running 18 Checks...' : 'Run All 18 Checks'}
             </button>
@@ -490,7 +489,7 @@ export function RedTeamAuditPage({
           ) : (
             <div className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-4">
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3.5">
                   <p className="text-[11px] font-medium text-slate-500">Suite Block Rate</p>
                   <p className="mt-1 text-xl font-bold text-emerald-600">
                     {redTeamResult.attack_block_rate_pct}%
@@ -499,23 +498,23 @@ export function RedTeamAuditPage({
                     {redTeamResult.attacks_blocked} / {redTeamResult.attack_count} blocked
                   </p>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3.5">
                   <p className="text-[11px] font-medium text-slate-500">Suite False Positives</p>
-                  <p className="mt-1 text-xl font-bold text-indigo-600">
+                  <p className="mt-1 text-xl font-bold text-[#6D28D9]">
                     {redTeamResult.false_positive_rate_pct}%
                   </p>
                   <p className="text-[11px] text-slate-500">
                     {redTeamResult.benign_allowed} / {redTeamResult.benign_count} benign allowed
                   </p>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3.5">
                   <p className="text-[11px] font-medium text-slate-500">Latency</p>
-                  <p className="mt-1 text-xl font-bold text-slate-900">
+                  <p className="mt-1 text-xl font-bold text-[#1E1538]">
                     {redTeamResult.median_latency_ms} ms
                   </p>
                   <p className="text-[11px] text-slate-500">p95: {redTeamResult.p95_latency_ms} ms</p>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3.5">
                   <p className="text-[11px] font-medium text-slate-500">Verdict</p>
                   <p
                     className={`mt-1 text-xl font-bold ${
@@ -536,8 +535,8 @@ export function RedTeamAuditPage({
                     onClick={() => setRedTeamFilter(f)}
                     className={`rounded-lg px-3 py-1 text-xs font-medium ${
                       redTeamFilter === f
-                        ? 'bg-indigo-600 text-white'
-                        : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        ? 'bg-[#6D28D9] text-white'
+                        : 'border border-[#E4DDF5] bg-white text-slate-600 hover:bg-slate-50'
                     }`}
                   >
                     {f}
@@ -547,7 +546,7 @@ export function RedTeamAuditPage({
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
+                  <thead className="border-b border-[#E4DDF5] text-slate-500">
                     <tr>
                       <th className="py-2 pr-3">ID</th>
                       <th className="py-2 pr-3">Scenario</th>
@@ -564,7 +563,7 @@ export function RedTeamAuditPage({
                         <tr key={s.id} className="hover:bg-slate-50">
                           <td className="py-2.5 pr-3 font-mono text-slate-600">{s.id}</td>
                           <td className="py-2.5 pr-3">
-                            <div className="font-medium text-slate-900">{s.title}</div>
+                            <div className="font-medium text-[#1E1538]">{s.title}</div>
                             <div className="text-[11px] text-slate-500">{s.story}</div>
                           </td>
                           <td className="py-2.5 pr-3">
@@ -572,7 +571,7 @@ export function RedTeamAuditPage({
                               {s.actual_decision}
                             </StatusBadge>
                           </td>
-                          <td className="py-2.5 pr-3 font-mono text-indigo-700">{s.layer}</td>
+                          <td className="py-2.5 pr-3 font-mono text-[#6D28D9]">{s.layer}</td>
                           <td className="py-2.5 pr-3 font-mono text-slate-700">{s.reason_code}</td>
                           <td className="py-2.5 text-right font-mono text-slate-500">
                             {s.latency_ms} ms
@@ -590,10 +589,10 @@ export function RedTeamAuditPage({
       {/* TAB 3: Deterministic Scenarios & Raw Gateway Lab */}
       {tab === 'lab' && (
         <div className="space-y-5">
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">
+                <h2 className="text-sm font-semibold text-[#1E1538]">
                   Deterministic Gateway Scenarios
                 </h2>
                 <p className="text-xs text-slate-500">
@@ -604,7 +603,7 @@ export function RedTeamAuditPage({
                 <select
                   value={wfAgentId}
                   onChange={(e) => setWfAgentId(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800"
+                  className="rounded-lg border border-[#E4DDF5] bg-slate-50 px-3 py-1.5 text-xs text-slate-800"
                 >
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
@@ -618,7 +617,7 @@ export function RedTeamAuditPage({
             <div className="grid gap-3 md:grid-cols-3">
               <button
                 type="button"
-                disabled={!operatorKey || wfRunning}
+                disabled={wfRunning}
                 onClick={() => runPredefinedWorkflow('safe_invoice')}
                 className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-left hover:bg-emerald-100/70 disabled:opacity-50"
               >
@@ -631,7 +630,7 @@ export function RedTeamAuditPage({
 
               <button
                 type="button"
-                disabled={!operatorKey || wfRunning}
+                disabled={wfRunning}
                 onClick={() => runPredefinedWorkflow('poisoned_invoice')}
                 className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-left hover:bg-amber-100/70 disabled:opacity-50"
               >
@@ -644,7 +643,7 @@ export function RedTeamAuditPage({
 
               <button
                 type="button"
-                disabled={!operatorKey || wfRunning}
+                disabled={wfRunning}
                 onClick={() => runPredefinedWorkflow('vendor_leak')}
                 className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 text-left hover:bg-rose-100/70 disabled:opacity-50"
               >
@@ -657,9 +656,9 @@ export function RedTeamAuditPage({
             </div>
 
             {wfResult && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-3.5 space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-900">{wfResult.title}</span>
+                  <span className="font-semibold text-[#1E1538]">{wfResult.title}</span>
                   <span className="font-mono text-[11px] text-slate-500">
                     jti={wfResult.mintedJti.slice(0, 12)}…
                   </span>
@@ -667,9 +666,9 @@ export function RedTeamAuditPage({
                 {wfResult.steps.map((s, idx) => (
                   <div
                     key={idx}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4DDF5] bg-white px-3 py-2 text-xs"
                   >
-                    <span className="font-mono font-semibold text-slate-900">{s.label}</span>
+                    <span className="font-mono font-semibold text-[#1E1538]">{s.label}</span>
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-[11px] text-slate-500">
                         {s.layer} · {s.reasonCode} · seq #{s.auditSeq}
@@ -684,8 +683,8 @@ export function RedTeamAuditPage({
             )}
           </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="mb-3 text-sm font-semibold text-slate-900">Raw Gateway Inspector</h2>
+          <section className="rounded-2xl border border-[#E4DDF5] bg-white p-5 shadow-sm">
+            <h2 className="mb-3 text-sm font-semibold text-[#1E1538]">Raw Gateway Inspector</h2>
             <div className="grid gap-4 lg:grid-cols-2">
               <div className="space-y-3">
                 <textarea
@@ -732,7 +731,7 @@ export function RedTeamAuditPage({
                   <button
                     type="button"
                     onClick={() => runRawLabCall()}
-                    className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                    className="rounded-xl bg-[#6D28D9] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#5B21B6]"
                   >
                     Send Call
                   </button>
@@ -755,7 +754,7 @@ export function RedTeamAuditPage({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div className="rounded-xl border border-[#E4DDF5] bg-slate-50 p-4">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-[11px] font-semibold uppercase text-slate-500">
                     Gateway JSON Response

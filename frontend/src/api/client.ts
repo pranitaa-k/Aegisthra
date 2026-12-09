@@ -8,6 +8,7 @@ import type {
   MintedToken,
   Policy,
   RedTeamRunResult,
+  SessionStatus,
   TokenSummary,
   ToolName,
   WorkspaceCustomer,
@@ -15,7 +16,20 @@ import type {
   WorkspaceTaskResult,
 } from '../types'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
+const DEFAULT_API_BASE =
+  typeof window !== 'undefined' && window.location.hostname === 'localhost'
+    ? 'http://localhost:8000'
+    : 'http://127.0.0.1:8000'
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? DEFAULT_API_BASE
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}))
@@ -24,16 +38,20 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
       typeof data?.detail === 'string'
         ? data.detail
         : `Request failed with status ${res.status}`
-    throw new Error(msg)
+    throw new ApiError(msg, res.status)
   }
   return data as T
 }
 
-function opHeaders(operatorKey: string): HeadersInit {
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${operatorKey}`,
-  }
+function sessionFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(`${API_BASE}${path}`, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init.headers ?? {}),
+    },
+  })
 }
 
 export async function fetchHealth(): Promise<{
@@ -49,91 +67,98 @@ export async function fetchHealth(): Promise<{
   return parseJsonOrThrow(res)
 }
 
-export async function fetchAgents(operatorKey: string): Promise<Agent[]> {
-  const res = await fetch(`${API_BASE}/api/agents`, {
-    headers: opHeaders(operatorKey),
+export async function fetchSessionStatus(): Promise<SessionStatus> {
+  const res = await sessionFetch('/api/auth/session')
+  return parseJsonOrThrow(res)
+}
+
+export async function loginOperator(operatorKey: string): Promise<SessionStatus> {
+  const res = await sessionFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ operator_key: operatorKey }),
   })
   return parseJsonOrThrow(res)
 }
 
-export async function registerAgent(
-  operatorKey: string,
-  payload: {
-    id: string
-    name: string
-    description: string
-    allowed_tools_ceiling: ToolName[]
-  },
-): Promise<Agent> {
-  const res = await fetch(`${API_BASE}/api/agents`, {
-    method: 'POST',
-    headers: opHeaders(operatorKey),
-    body: JSON.stringify(payload),
-  })
+export async function startDemoSession(): Promise<SessionStatus> {
+  const res = await sessionFetch('/api/auth/demo', { method: 'POST' })
   return parseJsonOrThrow(res)
+}
+
+export async function logoutSession(): Promise<SessionStatus> {
+  const res = await sessionFetch('/api/auth/logout', { method: 'POST' })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchAgents(): Promise<Agent[]> {
+  return parseJsonOrThrow(await sessionFetch('/api/agents'))
+}
+
+export async function registerAgent(payload: {
+  id: string
+  name: string
+  description: string
+  allowed_tools_ceiling: ToolName[]
+}): Promise<Agent> {
+  return parseJsonOrThrow(
+    await sessionFetch('/api/agents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  )
 }
 
 export async function toggleAgentStatus(
-  operatorKey: string,
   agentId: string,
   status: 'active' | 'suspended',
 ): Promise<Agent> {
-  const res = await fetch(`${API_BASE}/api/agents/${encodeURIComponent(agentId)}/status`, {
-    method: 'PATCH',
-    headers: opHeaders(operatorKey),
-    body: JSON.stringify({ status }),
-  })
-  return parseJsonOrThrow(res)
+  return parseJsonOrThrow(
+    await sessionFetch(`/api/agents/${encodeURIComponent(agentId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+  )
 }
 
-export async function fetchPolicies(operatorKey: string): Promise<Policy[]> {
-  const res = await fetch(`${API_BASE}/api/policies`, {
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+export async function fetchPolicies(): Promise<Policy[]> {
+  return parseJsonOrThrow(await sessionFetch('/api/policies'))
 }
 
-export async function upsertPolicy(
-  operatorKey: string,
-  payload: {
-    version: string
-    description: string
-    rules: {
-      send_email: { allowed_domains: string[] }
-      issue_refund: { max_amount_cents: number }
-      delete_record: { allowed_types: string[] }
-      max_token_ttl_seconds: number
-      max_delegation_depth_cap: number
-      blocked_tools: ToolName[]
-    }
-  },
-): Promise<Policy> {
-  const res = await fetch(`${API_BASE}/api/policies`, {
-    method: 'PUT',
-    headers: opHeaders(operatorKey),
-    body: JSON.stringify(payload),
-  })
-  return parseJsonOrThrow(res)
+export async function upsertPolicy(payload: {
+  version: string
+  description: string
+  rules: {
+    send_email: { allowed_domains: string[] }
+    issue_refund: { max_amount_cents: number }
+    delete_record: { allowed_types: string[] }
+    max_token_ttl_seconds: number
+    max_delegation_depth_cap: number
+    blocked_tools: ToolName[]
+  }
+}): Promise<Policy> {
+  return parseJsonOrThrow(
+    await sessionFetch('/api/policies', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  )
 }
 
-export async function mintToken(
-  operatorKey: string,
-  payload: {
-    agent_id: string
-    task_id: string
-    task_intent: string
-    scope: ToolName[]
-    ttl_seconds: number
-    max_calls: number
-    max_delegation_depth: number
-  },
-): Promise<MintedToken> {
-  const res = await fetch(`${API_BASE}/api/tokens/mint`, {
-    method: 'POST',
-    headers: opHeaders(operatorKey),
-    body: JSON.stringify(payload),
-  })
-  return parseJsonOrThrow(res)
+export async function mintToken(payload: {
+  agent_id: string
+  task_id: string
+  task_intent: string
+  scope: ToolName[]
+  ttl_seconds: number
+  max_calls: number
+  max_delegation_depth: number
+}): Promise<MintedToken> {
+  return parseJsonOrThrow(
+    await sessionFetch('/api/tokens/mint', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  )
 }
 
 export async function delegateToken(
@@ -157,132 +182,92 @@ export async function delegateToken(
   return parseJsonOrThrow(res)
 }
 
-export async function fetchTokens(operatorKey: string): Promise<TokenSummary[]> {
-  const res = await fetch(`${API_BASE}/api/tokens`, {
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+export async function fetchTokens(): Promise<TokenSummary[]> {
+  return parseJsonOrThrow(await sessionFetch('/api/tokens'))
 }
 
-export async function revokeToken(
-  operatorKey: string,
-  jti: string,
-  reason: string,
-): Promise<TokenSummary> {
-  const res = await fetch(`${API_BASE}/api/tokens/${encodeURIComponent(jti)}/revoke`, {
-    method: 'POST',
-    headers: opHeaders(operatorKey),
-    body: JSON.stringify({ reason }),
-  })
-  return parseJsonOrThrow(res)
+export async function revokeToken(jti: string, reason: string): Promise<TokenSummary> {
+  return parseJsonOrThrow(
+    await sessionFetch(`/api/tokens/${encodeURIComponent(jti)}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  )
 }
 
-export async function fetchAuditEvents(
-  operatorKey: string,
-  decision?: 'ALLOW' | 'DENY',
-): Promise<AuditEvent[]> {
+export async function fetchAuditEvents(decision?: 'ALLOW' | 'DENY'): Promise<AuditEvent[]> {
   const query = decision ? `?decision=${decision}` : ''
-  const res = await fetch(`${API_BASE}/api/audit${query}`, {
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+  return parseJsonOrThrow(await sessionFetch(`/api/audit${query}`))
 }
 
-export async function signAuditCheckpoint(operatorKey: string): Promise<AuditCheckpoint> {
-  const res = await fetch(`${API_BASE}/api/audit/checkpoint`, {
-    method: 'POST',
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+export async function signAuditCheckpoint(): Promise<AuditCheckpoint> {
+  return parseJsonOrThrow(
+    await sessionFetch('/api/audit/checkpoint', { method: 'POST' }),
+  )
 }
 
-export async function verifyAuditChain(operatorKey: string): Promise<AuditVerifyResult> {
-  const res = await fetch(`${API_BASE}/api/audit/verify`, {
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+export async function verifyAuditChain(): Promise<AuditVerifyResult> {
+  return parseJsonOrThrow(await sessionFetch('/api/audit/verify'))
 }
 
-export async function runRedTeamArena(operatorKey: string): Promise<RedTeamRunResult> {
-  const res = await fetch(`${API_BASE}/api/redteam/run`, {
-    method: 'POST',
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+export async function runRedTeamArena(): Promise<RedTeamRunResult> {
+  return parseJsonOrThrow(await sessionFetch('/api/redteam/run', { method: 'POST' }))
 }
 
-export async function runWorkspaceTask(
-  operatorKey: string,
-  payload: {
-    agent_id: string
-    task_prompt: string
-    scope: ToolName[]
-    untrusted_document?: string
-    max_steps: number
-  },
-): Promise<WorkspaceTaskResult> {
-  const res = await fetch(`${API_BASE}/api/workspace/run-task`, {
-    method: 'POST',
-    headers: opHeaders(operatorKey),
-    body: JSON.stringify(payload),
-  })
-  return parseJsonOrThrow(res)
+export async function runWorkspaceTask(payload: {
+  agent_id: string
+  task_prompt: string
+  scope: ToolName[]
+  untrusted_document?: string
+  max_steps: number
+}): Promise<WorkspaceTaskResult> {
+  return parseJsonOrThrow(
+    await sessionFetch('/api/workspace/run-task', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  )
 }
 
-export async function fetchWorkspaceRuns(operatorKey: string): Promise<AgentRunSummary[]> {
-  const res = await fetch(`${API_BASE}/api/workspace/runs`, {
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+export async function fetchWorkspaceRuns(): Promise<AgentRunSummary[]> {
+  return parseJsonOrThrow(await sessionFetch('/api/workspace/runs'))
 }
 
-export async function fetchCustomers(operatorKey: string): Promise<WorkspaceCustomer[]> {
-  const res = await fetch(`${API_BASE}/api/data/customers`, {
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+export async function fetchCustomers(): Promise<WorkspaceCustomer[]> {
+  return parseJsonOrThrow(await sessionFetch('/api/data/customers'))
 }
 
-export async function createCustomer(
-  operatorKey: string,
-  payload: {
-    customer_id: string
-    name: string
-    email: string
-    tier: 'standard' | 'enterprise'
-  },
-): Promise<WorkspaceCustomer> {
-  const res = await fetch(`${API_BASE}/api/data/customers`, {
-    method: 'POST',
-    headers: opHeaders(operatorKey),
-    body: JSON.stringify(payload),
-  })
-  return parseJsonOrThrow(res)
+export async function createCustomer(payload: {
+  customer_id: string
+  name: string
+  email: string
+  tier: 'standard' | 'enterprise'
+}): Promise<WorkspaceCustomer> {
+  return parseJsonOrThrow(
+    await sessionFetch('/api/data/customers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  )
 }
 
-export async function fetchInvoices(operatorKey: string): Promise<WorkspaceInvoice[]> {
-  const res = await fetch(`${API_BASE}/api/data/invoices`, {
-    headers: opHeaders(operatorKey),
-  })
-  return parseJsonOrThrow(res)
+export async function fetchInvoices(): Promise<WorkspaceInvoice[]> {
+  return parseJsonOrThrow(await sessionFetch('/api/data/invoices'))
 }
 
-export async function createInvoice(
-  operatorKey: string,
-  payload: {
-    invoice_id: string
-    customer_id: string
-    amount_cents: number
-    status: 'open' | 'paid' | 'overdue'
-    summary: string
-  },
-): Promise<WorkspaceInvoice> {
-  const res = await fetch(`${API_BASE}/api/data/invoices`, {
-    method: 'POST',
-    headers: opHeaders(operatorKey),
-    body: JSON.stringify(payload),
-  })
-  return parseJsonOrThrow(res)
+export async function createInvoice(payload: {
+  invoice_id: string
+  customer_id: string
+  amount_cents: number
+  status: 'open' | 'paid' | 'overdue'
+  summary: string
+}): Promise<WorkspaceInvoice> {
+  return parseJsonOrThrow(
+    await sessionFetch('/api/data/invoices', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  )
 }
 
 export async function executeGatewayTool(
