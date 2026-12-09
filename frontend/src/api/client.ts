@@ -1,5 +1,6 @@
 import type {
   Agent,
+  AgentRunSummary,
   AuditCheckpoint,
   AuditEvent,
   AuditVerifyResult,
@@ -9,6 +10,9 @@ import type {
   RedTeamRunResult,
   TokenSummary,
   ToolName,
+  WorkspaceCustomer,
+  WorkspaceInvoice,
+  WorkspaceTaskResult,
 } from '../types'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
@@ -38,6 +42,8 @@ export async function fetchHealth(): Promise<{
   policy_version: string
   alg: string
   kid: string
+  ai_mode?: string
+  ai_model?: string
 }> {
   const res = await fetch(`${API_BASE}/health`)
   return parseJsonOrThrow(res)
@@ -201,6 +207,80 @@ export async function runRedTeamArena(operatorKey: string): Promise<RedTeamRunRe
   const res = await fetch(`${API_BASE}/api/redteam/run`, {
     method: 'POST',
     headers: opHeaders(operatorKey),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function runWorkspaceTask(
+  operatorKey: string,
+  payload: {
+    agent_id: string
+    task_prompt: string
+    scope: ToolName[]
+    untrusted_document?: string
+    max_steps: number
+  },
+): Promise<WorkspaceTaskResult> {
+  const res = await fetch(`${API_BASE}/api/workspace/run-task`, {
+    method: 'POST',
+    headers: opHeaders(operatorKey),
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchWorkspaceRuns(operatorKey: string): Promise<AgentRunSummary[]> {
+  const res = await fetch(`${API_BASE}/api/workspace/runs`, {
+    headers: opHeaders(operatorKey),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchCustomers(operatorKey: string): Promise<WorkspaceCustomer[]> {
+  const res = await fetch(`${API_BASE}/api/data/customers`, {
+    headers: opHeaders(operatorKey),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function createCustomer(
+  operatorKey: string,
+  payload: {
+    customer_id: string
+    name: string
+    email: string
+    tier: 'standard' | 'enterprise'
+  },
+): Promise<WorkspaceCustomer> {
+  const res = await fetch(`${API_BASE}/api/data/customers`, {
+    method: 'POST',
+    headers: opHeaders(operatorKey),
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchInvoices(operatorKey: string): Promise<WorkspaceInvoice[]> {
+  const res = await fetch(`${API_BASE}/api/data/invoices`, {
+    headers: opHeaders(operatorKey),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function createInvoice(
+  operatorKey: string,
+  payload: {
+    invoice_id: string
+    customer_id: string
+    amount_cents: number
+    status: 'open' | 'paid' | 'overdue'
+    summary: string
+  },
+): Promise<WorkspaceInvoice> {
+  const res = await fetch(`${API_BASE}/api/data/invoices`, {
+    method: 'POST',
+    headers: opHeaders(operatorKey),
+    body: JSON.stringify(payload),
   })
   return parseJsonOrThrow(res)
 }

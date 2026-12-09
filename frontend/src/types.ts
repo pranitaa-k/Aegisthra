@@ -162,3 +162,60 @@ export interface RedTeamRunResult {
   p95_latency_ms: number
   scenarios: RedTeamScenario[]
 }
+
+export interface AgentStepTrace {
+  step: number
+  tool_name: string
+  arguments: Record<string, unknown>
+  decision: 'ALLOW' | 'DENY'
+  layer: string
+  reason_code: string
+  reason_detail: string
+  audit_seq: number
+  result: Record<string, unknown> | null
+  ai_assessment: AIAssessment | null
+}
+
+export interface WorkspaceTaskResult {
+  run_id: string
+  agent_id: string
+  task_id: string
+  llm_provider: string
+  minted_jti: string
+  scope?: string[]
+  allowed_calls: number
+  denied_calls: number
+  steps: AgentStepTrace[]
+  final_response: string
+  created_at: string
+}
+
+export interface AgentRunSummary {
+  run_id: string
+  agent_id: string
+  task_id: string
+  task_prompt: string
+  untrusted_document: string | null
+  llm_provider: string
+  minted_jti: string
+  steps_json: AgentStepTrace[]
+  final_response: string
+  allowed_calls: number
+  denied_calls: number
+  created_at: string
+}
+
+export interface WorkspaceCustomer {
+  customer_id: string
+  name: string
+  email: string
+  tier: 'standard' | 'enterprise'
+}
+
+export interface WorkspaceInvoice {
+  invoice_id: string
+  customer_id: string
+  amount_cents: number
+  status: 'open' | 'paid' | 'overdue'
+  summary: string
+}
