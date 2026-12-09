@@ -6,22 +6,37 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 
+from app.agent_runner import run_agent_workspace_task
 from app.audit import create_signed_checkpoint, verify_audit_integrity
 from app.config import Settings, get_settings
 from app.db import Base, build_engine, build_session_factory, get_db_dependency
-from app.db_models import Agent, AuditCheckpoint, AuditEvent, IssuedToken, Policy
+from app.db_models import (
+    Agent,
+    AgentRun,
+    AuditCheckpoint,
+    AuditEvent,
+    DemoCustomer,
+    DemoInvoice,
+    IssuedToken,
+    Policy,
+)
 from app.gateway import execute_gateway_request
 from app.redteam import run_redteam_suite
 from app.schemas import (
     ALLOWED_TOOLS,
     AgentCreateRequest,
     AgentResponse,
+    AgentRunSummaryResponse,
     AgentStatusUpdateRequest,
     AuditCheckpointResponse,
     AuditEventResponse,
     AuditVerifyResponse,
+    CustomerCreateRequest,
+    CustomerResponse,
     GatewayExecuteRequest,
     GatewayExecuteResponse,
+    InvoiceCreateRequest,
+    InvoiceResponse,
     PolicyResponse,
     PolicyUpsertRequest,
     RedTeamRunResponse,
@@ -30,6 +45,8 @@ from app.schemas import (
     TokenMintResponse,
     TokenRevokeRequest,
     TokenSummaryResponse,
+    WorkspaceTaskRequest,
+    WorkspaceTaskResponse,
 )
 from app.security.keys import build_key_registry
 from app.security.operator_auth import require_operator
@@ -90,12 +107,16 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
     def health(db: Session = Depends(get_db)) -> dict[str, str]:
         db.execute(text("SELECT 1"))
         active = get_active_policy(db, settings.aegisthra_policy_version)
+        ai_mode = settings.effective_ai_mode
+        ai_model = settings.active_llm_model
         return {
             "status": "ok",
             "db": "connected",
             "policy_version": active.version,
             "alg": "EdDSA",
             "kid": key_registry.active_kid,
+            "ai_mode": ai_mode,
+            "ai_model": ai_model,
         }
 
     @app.get("/api/tools")
@@ -322,6 +343,87 @@ def create_app(custom_settings: Settings | None = None, *, init_schema: bool = F
             key_registry=key_registry,
             settings=settings,
         )
+
+    @app.post("/api/workspace/run-task", response_model=WorkspaceTaskResponse)
+    def workspace_run_task(
+        req: WorkspaceTaskRequest,
+        _op: str = Depends(_operator_dep),
+    ) -> WorkspaceTaskResponse:
+        try:
+            return run_agent_workspace_task(
+                req=req,
+                session_factory=session_factory,
+                key_registry=key_registry,
+                settings=settings,
+            )
+        except TokenValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/workspace/runs", response_model=list[AgentRunSummaryResponse])
+    def list_workspace_runs(
+        limit: int = Query(default=20, ge=1, le=50),
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> list[AgentRun]:
+        stmt = select(AgentRun).order_by(desc(AgentRun.created_at)).limit(limit)
+        return list(db.execute(stmt).scalars().all())
+
+    @app.get("/api/data/customers", response_model=list[CustomerResponse])
+    def list_workspace_customers(
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> list[DemoCustomer]:
+        return list(db.execute(select(DemoCustomer).order_by(DemoCustomer.customer_id)).scalars().all())
+
+    @app.post("/api/data/customers", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
+    def create_workspace_customer(
+        req: CustomerCreateRequest,
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> DemoCustomer:
+        if db.get(DemoCustomer, req.customer_id) is not None:
+            raise HTTPException(status_code=409, detail=f"Customer '{req.customer_id}' already exists.")
+        row = DemoCustomer(
+            customer_id=req.customer_id,
+            name=req.name,
+            email=req.email.lower(),
+            tier=req.tier,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
+
+    @app.get("/api/data/invoices", response_model=list[InvoiceResponse])
+    def list_workspace_invoices(
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> list[DemoInvoice]:
+        return list(db.execute(select(DemoInvoice).order_by(DemoInvoice.invoice_id)).scalars().all())
+
+    @app.post("/api/data/invoices", response_model=InvoiceResponse, status_code=status.HTTP_201_CREATED)
+    def create_workspace_invoice(
+        req: InvoiceCreateRequest,
+        _op: str = Depends(_operator_dep),
+        db: Session = Depends(get_db),
+    ) -> DemoInvoice:
+        if db.get(DemoInvoice, req.invoice_id) is not None:
+            raise HTTPException(status_code=409, detail=f"Invoice '{req.invoice_id}' already exists.")
+        if db.get(DemoCustomer, req.customer_id) is None:
+            raise HTTPException(status_code=404, detail=f"Customer '{req.customer_id}' not found.")
+        row = DemoInvoice(
+            invoice_id=req.invoice_id,
+            customer_id=req.customer_id,
+            amount_cents=req.amount_cents,
+            status=req.status,
+            summary=req.summary,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
 
     return app
 

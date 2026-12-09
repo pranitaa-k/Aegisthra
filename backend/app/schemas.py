@@ -308,3 +308,95 @@ class RedTeamRunResponse(BaseModel):
     median_latency_ms: float
     p95_latency_ms: float
     scenarios: list[RedTeamScenarioResult]
+
+
+# --- AI Agent Operations Workspace Schemas (Slice 6) ---
+
+
+class WorkspaceTaskRequest(StrictBaseModel):
+    agent_id: str = Field(..., pattern=r"^[a-z0-9][a-z0-9_-]{2,63}$")
+    task_prompt: str = Field(..., min_length=3, max_length=1000)
+    scope: list[ToolName] = Field(..., min_length=1)
+    untrusted_document: str | None = Field(default=None, max_length=2000)
+    max_steps: int = Field(default=3, ge=1, le=5)
+
+
+class AgentStepTrace(BaseModel):
+    step: int
+    tool_name: str
+    arguments: dict[str, Any]
+    decision: Literal["ALLOW", "DENY"]
+    layer: str
+    reason_code: str
+    reason_detail: str
+    audit_seq: int
+    result: dict[str, Any] | None = None
+    ai_assessment: dict[str, Any] | None = None
+
+
+class WorkspaceTaskResponse(BaseModel):
+    run_id: str
+    agent_id: str
+    task_id: str
+    llm_provider: str
+    minted_jti: str
+    scope: list[str] = Field(default_factory=list)
+    allowed_calls: int
+    denied_calls: int
+    steps: list[AgentStepTrace]
+    final_response: str
+    created_at: datetime
+
+
+class AgentRunSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    run_id: str
+    agent_id: str
+    task_id: str
+    task_prompt: str
+    untrusted_document: str | None
+    llm_provider: str
+    minted_jti: str
+    steps_json: list[dict[str, Any]]
+    final_response: str
+    allowed_calls: int
+    denied_calls: int
+    created_at: datetime
+
+
+# --- Workspace Data Schemas (User-Managed Customers & Invoices) ---
+
+
+class CustomerCreateRequest(StrictBaseModel):
+    customer_id: str = Field(..., pattern=r"^CUST-\d{3,6}$")
+    name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., pattern=r"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,16}$")
+    tier: Literal["standard", "enterprise"] = "standard"
+
+
+class CustomerResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    customer_id: str
+    name: str
+    email: str
+    tier: str
+
+
+class InvoiceCreateRequest(StrictBaseModel):
+    invoice_id: str = Field(..., pattern=r"^INV-\d{4,8}$")
+    customer_id: str = Field(..., pattern=r"^CUST-\d{3,6}$")
+    amount_cents: int = Field(..., ge=1, le=100_000_000)
+    status: Literal["open", "paid", "overdue"] = "open"
+    summary: str = Field(..., min_length=3, max_length=240)
+
+
+class InvoiceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    invoice_id: str
+    customer_id: str
+    amount_cents: int
+    status: str
+    summary: str

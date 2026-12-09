@@ -29,10 +29,45 @@ class Settings(BaseSettings):
     aegisthra_max_calls_cap: int = 100
     aegisthra_cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Advisory AI intent-drift guardrail (offline-first by default)
-    aegisthra_ai_mode: Literal["offline", "ollama"] = "offline"
+    # Advisory AI intent-drift guardrail & agent LLM provider
+    # "auto" prefers Gemini when AEGISTHRA_GEMINI_API_KEY is set, else OpenRouter, else offline
+    aegisthra_ai_mode: Literal["auto", "offline", "ollama", "openrouter", "gemini"] = "auto"
+    aegisthra_ai_guard_mode: Literal["auto", "heuristic", "llm"] = "auto"
+    aegisthra_gemini_api_key: str | None = None
+    aegisthra_gemini_model: str = "gemini-2.5-flash-lite"
+    aegisthra_gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    aegisthra_openrouter_api_key: str | None = None
+    aegisthra_openrouter_model: str = "openrouter/free"
+    aegisthra_openrouter_base_url: str = "https://openrouter.ai/api/v1"
     aegisthra_ollama_url: str = "http://127.0.0.1:11434"
     aegisthra_ai_model: str = "llama3.2:3b"
+
+    @property
+    def effective_ai_mode(self) -> Literal["offline", "ollama", "openrouter", "gemini"]:
+        has_gemini = bool((self.aegisthra_gemini_api_key or "").strip())
+        has_openrouter = bool((self.aegisthra_openrouter_api_key or "").strip())
+        if self.aegisthra_ai_mode == "gemini":
+            return "gemini" if has_gemini else "offline"
+        if self.aegisthra_ai_mode == "openrouter":
+            return "openrouter" if has_openrouter else "offline"
+        if self.aegisthra_ai_mode == "auto":
+            if has_gemini:
+                return "gemini"
+            if has_openrouter:
+                return "openrouter"
+            return "offline"
+        return self.aegisthra_ai_mode
+
+    @property
+    def active_llm_model(self) -> str:
+        mode = self.effective_ai_mode
+        if mode == "gemini":
+            return self.aegisthra_gemini_model
+        if mode == "openrouter":
+            return self.aegisthra_openrouter_model
+        if mode == "ollama":
+            return self.aegisthra_ai_model
+        return "offline-heuristic"
 
     @field_validator("aegisthra_operator_key")
     @classmethod

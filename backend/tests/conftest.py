@@ -28,10 +28,13 @@ def app_instance(tmp_path: Path):
         db_url = f"sqlite:///{db_file.as_posix()}"
 
     settings = Settings(
+        _env_file=None,
         aegisthra_env="test",
         aegisthra_database_url=db_url,
         aegisthra_operator_key=TEST_OPERATOR_KEY,
         aegisthra_key_id="test-kid-1",
+        aegisthra_ai_mode="offline",
+        aegisthra_openrouter_api_key=None,
     )
     app = create_app(custom_settings=settings, init_schema=True)
     return app

@@ -124,6 +124,25 @@ class AuditCheckpoint(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class AgentRun(Base):
+    __tablename__ = "agent_runs"
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("agents.id", ondelete="RESTRICT"), index=True, nullable=False
+    )
+    task_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    task_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    untrusted_document: Mapped[str | None] = mapped_column(Text, nullable=True)
+    llm_provider: Mapped[str] = mapped_column(String(120), nullable=False)
+    minted_jti: Mapped[str] = mapped_column(String(64), nullable=False)
+    steps_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    final_response: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    allowed_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    denied_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class DemoCustomer(Base):
     __tablename__ = "demo_customers"
 
